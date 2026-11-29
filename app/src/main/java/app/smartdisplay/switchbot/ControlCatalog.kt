@@ -156,6 +156,7 @@ val ControlSections: List<ControlSection> = listOf(
                 ),
             ),
             bulb("キッチンライト"),
+            bulb("コンロライト"),
             bulb("トイレ浴室ライト"),
             bulb("玄関ライト"),
         ),

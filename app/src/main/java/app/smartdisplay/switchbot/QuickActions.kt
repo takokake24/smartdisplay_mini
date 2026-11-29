@@ -438,6 +438,7 @@ private fun LightSection(onPress: (ControlAction, () -> Unit) -> Unit) {
     val living = controlTarget("リビングライト")
     val bedroom = controlTarget("寝室ライト")
     val kitchen = controlTarget("キッチンライト")
+    val stove = controlTarget("コンロライト")
     QuickSection(title = "ライト") {
         Row(
             modifier = Modifier.fillMaxWidth(),
@@ -468,6 +469,15 @@ private fun LightSection(onPress: (ControlAction, () -> Unit) -> Unit) {
                 QuickKey(
                     label = kitchen.key("toggle").label,
                     onClick = { onPress(kitchen.key("toggle").action) {} },
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(KeyHeight),
+                )
+            }
+            DeviceButtons(title = "コンロライト", modifier = Modifier.weight(1.05f)) {
+                QuickKey(
+                    label = stove.key("toggle").label,
+                    onClick = { onPress(stove.key("toggle").action) {} },
                     modifier = Modifier
                         .fillMaxWidth()
                         .height(KeyHeight),
