@@ -4,6 +4,7 @@ import android.app.Notification
 import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.database.ContentObserver
 import android.graphics.Bitmap
 import android.media.MediaMetadata
@@ -85,6 +86,8 @@ class SystemMediaHub(context: Context) {
     private val _sessionsReady = MutableStateFlow(false)
     val sessionsReady: StateFlow<Boolean> = _sessionsReady.asStateFlow()
     private var started = false
+    private var rebindAttempt = 0
+    private val ensureBoundRunnable = Runnable { ensureListenerBound() }
 
     fun start() {
         if (!castWatching) {
@@ -96,7 +99,7 @@ class SystemMediaHub(context: Context) {
 
     fun onHomeNotificationsChanged() {
         handler.post {
-            if (!listenerEnabledNow()) {
+            if (!listenerEnabledNow() || !MediaNotificationListener.isConnected) {
                 return@post
             }
             syncCastNotifications()
@@ -104,15 +107,61 @@ class SystemMediaHub(context: Context) {
         }
     }
 
+    fun onListenerConnected() {
+        handler.removeCallbacks(ensureBoundRunnable)
+        rebindAttempt = 0
+        ensureListenerBound()
+    }
+
+    fun onListenerDisconnected() {
+        handler.post {
+            if (listenerEnabledNow()) {
+                scheduleEnsureBound()
+            } else {
+                cancelEnsureBound()
+                rebindAttempt = 0
+                _listenerEnabled.value = false
+                detach()
+            }
+        }
+    }
+
     fun refresh() {
+        ensureListenerBound()
+    }
+
+    fun stop() {
+        cancelEnsureBound()
+        rebindAttempt = 0
+        if (castWatching) {
+            MediaNotificationListener.unwatch(this)
+            castWatching = false
+        }
+        detach()
+    }
+
+    /**
+     * 設定上は許可済みでも、HyperOS などでサービスが未接続のことがある。
+     * 未接続なら [NotificationListenerService.requestRebind] を試し、続いて再試行する。
+     */
+    private fun ensureListenerBound() {
         val enabled = listenerEnabledNow()
         _listenerEnabled.value = enabled
         if (!enabled || manager == null) {
+            cancelEnsureBound()
+            rebindAttempt = 0
             detach()
             _sessionsReady.value = true
             return
         }
-        NotificationListenerService.requestRebind(component)
+        if (!MediaNotificationListener.isConnected) {
+            requestListenerRebind()
+            scheduleEnsureBound()
+            _sessionsReady.value = true
+            return
+        }
+        cancelEnsureBound()
+        rebindAttempt = 0
         if (!started) {
             try {
                 manager.addOnActiveSessionsChangedListener(sessionsListener, component, handler)
@@ -128,19 +177,52 @@ class SystemMediaHub(context: Context) {
         } catch (_: SecurityException) {
             detach()
         }
-        if (listenerEnabledNow()) {
+        if (listenerEnabledNow() && MediaNotificationListener.isConnected) {
             syncCastNotifications()
             publish()
         }
         _sessionsReady.value = true
     }
 
-    fun stop() {
-        if (castWatching) {
-            MediaNotificationListener.unwatch(this)
-            castWatching = false
+    private fun requestListenerRebind() {
+        runCatching { NotificationListenerService.requestRebind(component) }
+        // requestRebind だけでは戻らない端末向けに、数回失敗したらコンポーネントを一度切り直す
+        if (rebindAttempt == 2) {
+            bounceListenerComponent()
         }
-        detach()
+    }
+
+    private fun bounceListenerComponent() {
+        val pm = appContext.packageManager
+        runCatching {
+            pm.setComponentEnabledSetting(
+                component,
+                PackageManager.COMPONENT_ENABLED_STATE_DISABLED,
+                PackageManager.DONT_KILL_APP,
+            )
+            pm.setComponentEnabledSetting(
+                component,
+                PackageManager.COMPONENT_ENABLED_STATE_ENABLED,
+                PackageManager.DONT_KILL_APP,
+            )
+            NotificationListenerService.requestRebind(component)
+        }
+    }
+
+    private fun scheduleEnsureBound() {
+        handler.removeCallbacks(ensureBoundRunnable)
+        val delay = when (rebindAttempt) {
+            0 -> 1_000L
+            1 -> 3_000L
+            2 -> 8_000L
+            else -> 30_000L
+        }
+        rebindAttempt = (rebindAttempt + 1).coerceAtMost(4)
+        handler.postDelayed(ensureBoundRunnable, delay)
+    }
+
+    private fun cancelEnsureBound() {
+        handler.removeCallbacks(ensureBoundRunnable)
     }
 
     fun hasNotificationAccess(): Boolean = listenerEnabledNow()
@@ -592,6 +674,7 @@ class MediaNotificationListener : NotificationListenerService() {
         connected = this
         val active = runCatching { activeNotifications?.toList().orEmpty() }.getOrDefault(emptyList())
         deviceSinks.forEach { it.onListenerReady(active) }
+        hubs.forEach { it.onListenerConnected() }
         dispatch()
     }
 
@@ -599,6 +682,7 @@ class MediaNotificationListener : NotificationListenerService() {
         if (connected === this) {
             connected = null
         }
+        hubs.forEach { it.onListenerDisconnected() }
         dispatch()
     }
 
@@ -637,6 +721,9 @@ class MediaNotificationListener : NotificationListenerService() {
     companion object {
         @Volatile
         var connected: MediaNotificationListener? = null
+
+        val isConnected: Boolean
+            get() = connected != null
 
         private val hubs = java.util.concurrent.CopyOnWriteArrayList<SystemMediaHub>()
         private val deviceSinks = java.util.concurrent.CopyOnWriteArrayList<DeviceNotificationSink>()
