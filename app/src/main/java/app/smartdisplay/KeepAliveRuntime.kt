@@ -100,8 +100,9 @@ class KeepAliveRuntime(private val app: Application) {
                 speaker = speechSpeaker,
                 announcementGate = announcementGate,
                 presenceGate = presenceGate,
+                jihouSettings = jihouSettings,
                 priorityAudioActive = priorityAudioMonitor.active,
-                initiallyEnabled = jihouSettings.enabled,
+                initiallyEnabled = jihouSettings.anyEnabled,
             )
             notifications = NotificationCenter(
                 speaker = speechSpeaker,

@@ -32,6 +32,7 @@ class HourlyChimeController(
     private val speaker: SpeechSpeaker,
     private val announcementGate: AnnouncementGate,
     private val presenceGate: SoundPresenceGate? = null,
+    private val jihouSettings: JihouSettings? = null,
     private val priorityAudioActive: StateFlow<Boolean> = MutableStateFlow(false),
     private val zoneId: ZoneId = ZoneId.systemDefault(),
     initiallyEnabled: Boolean = true,
@@ -635,8 +636,24 @@ class HourlyChimeController(
         }
     }
 
-    /** スケジュール時報のみ抑制。時報テストは対象外。 */
-    private fun mayPlayScheduled(): Boolean = presenceGate?.mayPlayNow() != false
+    /**
+     * スケジュール時報のみ抑制。時報テストは対象外。
+     * Wi-Fi / Bluetooth / 外出中の設定で判定し、両方接続時は Wi-Fi を優先する。
+     */
+    private fun mayPlayScheduled(): Boolean {
+        val settings = jihouSettings
+        val gate = presenceGate
+        if (settings == null) {
+            return gate?.mayPlayNow() != false
+        }
+        if (gate == null) {
+            return settings.anyEnabled
+        }
+        return settings.allowsChime(
+            wifiConnected = gate.wifiConnectedNow(),
+            bluetoothConnected = gate.bluetoothAudioConnectedNow(),
+        )
+    }
 
     private fun nextChimeTime(from: LocalDateTime): LocalDateTime {
         val base = from.truncatedTo(ChronoUnit.MINUTES)

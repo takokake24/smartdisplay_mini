@@ -14,15 +14,17 @@ fun rememberHourlyChimeController(
     speaker: SpeechSpeaker,
     announcementGate: AnnouncementGate,
     presenceGate: SoundPresenceGate? = null,
+    jihouSettings: JihouSettings? = null,
     enabled: Boolean,
 ): HourlyChimeController {
     val context = LocalContext.current
-    val controller = remember(speaker, announcementGate, presenceGate) {
+    val controller = remember(speaker, announcementGate, presenceGate, jihouSettings) {
         HourlyChimeController(
             context = context.applicationContext,
             speaker = speaker,
             announcementGate = announcementGate,
             presenceGate = presenceGate,
+            jihouSettings = jihouSettings,
             initiallyEnabled = enabled,
         )
     }

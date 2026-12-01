@@ -128,8 +128,13 @@ fun ClockScreen() {
     val systemMedia = rememberSystemMedia()
     StartupPermissionRequests(systemMedia)
     val chimeController = runtime.chimeController
-    LaunchedEffect(chimeController, jihouSettings.enabled) {
-        chimeController.setEnabled(jihouSettings.enabled)
+    LaunchedEffect(
+        chimeController,
+        jihouSettings.wifiEnabled,
+        jihouSettings.bluetoothEnabled,
+        jihouSettings.awayEnabled,
+    ) {
+        chimeController.setEnabled(jihouSettings.anyEnabled)
     }
     val notifications = runtime.notifications
     val deviceLocation = rememberDeviceLocationHub()

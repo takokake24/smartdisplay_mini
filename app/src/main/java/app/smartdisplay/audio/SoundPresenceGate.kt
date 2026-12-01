@@ -265,7 +265,7 @@ class SoundPresenceGate(context: Context) {
         }
     }
 
-    private fun wifiConnectedNow(): Boolean {
+    fun wifiConnectedNow(): Boolean {
         val wifi = wifiManager
         if (wifi != null && !wifi.isWifiEnabled) {
             return false
@@ -277,7 +277,7 @@ class SoundPresenceGate(context: Context) {
         }
     }
 
-    private fun bluetoothAudioConnectedNow(): Boolean {
+    fun bluetoothAudioConnectedNow(): Boolean {
         val adapter = appContext.getSystemService(BluetoothManager::class.java)?.adapter
         if (adapter == null || !adapter.isEnabled) {
             return false

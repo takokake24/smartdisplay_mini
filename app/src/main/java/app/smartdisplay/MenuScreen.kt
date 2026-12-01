@@ -820,7 +820,7 @@ private fun SettingsContent(
         )
         SettingsItem(
             title = "時報設定",
-            subtitle = if (jihouSettings.enabled) "オン" else "オフ",
+            subtitle = jihouSettings.summaryLabel(),
             onClick = onOpenJihouSettings,
         )
         SettingsItem(
@@ -1379,13 +1379,44 @@ private fun JihouSettingsContent(
     modifier: Modifier = Modifier,
 ) {
     MenuSubpageColumn(title = "時報設定", modifier = modifier) {
+        Text(
+            text = "Wi-FiとBluetoothが両方つながっているときは、Wi-Fi接続時の設定を優先します。",
+            color = Color.White.copy(alpha = 0.65f),
+            fontSize = 18.sp,
+        )
         SettingsToggle(
-            title = "時報",
-            subtitle = if (settings.enabled) "オン" else "オフ",
-            checked = settings.enabled,
+            title = "Wi-Fi接続時",
+            subtitle = if (settings.wifiEnabled) "オン" else "オフ",
+            checked = settings.wifiEnabled,
             onCheckedChange = { enabled ->
                 onTapSound()
-                settings.updateEnabled(enabled)
+                settings.updateWifiEnabled(enabled)
+            },
+        )
+        SettingsToggle(
+            title = "Bluetooth接続時",
+            subtitle = if (settings.bluetoothEnabled) {
+                "オン（イヤホン／ヘッドホン／スピーカー）"
+            } else {
+                "オフ"
+            },
+            checked = settings.bluetoothEnabled,
+            onCheckedChange = { enabled ->
+                onTapSound()
+                settings.updateBluetoothEnabled(enabled)
+            },
+        )
+        SettingsToggle(
+            title = "外出中",
+            subtitle = if (settings.awayEnabled) {
+                "オン（Wi-FiもBluetoothも未接続のとき）"
+            } else {
+                "オフ（Wi-FiもBluetoothも未接続のとき）"
+            },
+            checked = settings.awayEnabled,
+            onCheckedChange = { enabled ->
+                onTapSound()
+                settings.updateAwayEnabled(enabled)
             },
         )
     }
