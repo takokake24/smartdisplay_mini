@@ -18,6 +18,7 @@ data class CalendarEvent(
     val start: LocalDateTime,
     val end: LocalDateTime,
     val calendarName: String?,
+    val calendarColor: Int? = null,
 )
 
 data class CalendarDaySections(

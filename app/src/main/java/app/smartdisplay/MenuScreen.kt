@@ -76,10 +76,13 @@ import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
@@ -1540,7 +1543,8 @@ private fun CalendarEventRow(
                     maxLines = 2,
                     overflow = TextOverflow.Ellipsis,
                 )
-                val whenText = buildString {
+                val metaColor = Color.White.copy(alpha = 0.65f)
+                val whenText = buildAnnotatedString {
                     if (showDate && dateFormatter != null) {
                         append(event.start.toLocalDate().format(dateFormatter))
                         append("  ")
@@ -1552,12 +1556,24 @@ private fun CalendarEventRow(
                         append(" – ")
                         append(event.end.format(timeFormatter))
                     }
+                    val calendarName = event.calendarName?.takeIf { it.isNotBlank() }
+                    if (calendarName != null) {
+                        append("  ")
+                        val dotColor = event.calendarColor?.let { Color(it) } ?: metaColor
+                        withStyle(SpanStyle(color = dotColor)) {
+                            append("●")
+                        }
+                        append(" ")
+                        append(calendarName)
+                    }
                 }
                 Text(
                     text = whenText,
-                    color = Color.White.copy(alpha = 0.65f),
+                    color = metaColor,
                     fontSize = 16.sp,
                     modifier = Modifier.padding(top = 4.dp),
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
                 )
             }
         }

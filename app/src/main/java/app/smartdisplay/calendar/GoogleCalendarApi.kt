@@ -179,6 +179,7 @@ internal object GoogleCalendarApi {
                 start = start,
                 end = end,
                 calendarName = calendar.displayName,
+                calendarColor = calendar.color,
             )
         }
         return events

@@ -153,7 +153,27 @@ class CalendarRepository(
             val text = runCatching { cacheFile.readText() }.getOrNull() ?: return
             val root = runCatching { JSONObject(text) }.getOrNull() ?: return
             cachedCalendars = parseCalendars(root.optJSONArray("calendars"))
-            cachedEvents = parseEvents(root.optJSONArray("events"))
+            cachedEvents = fillEventCalendarColors(
+                events = parseEvents(root.optJSONArray("events")),
+                calendars = cachedCalendars,
+            )
+        }
+    }
+
+    private fun fillEventCalendarColors(
+        events: List<CalendarEvent>,
+        calendars: List<DeviceCalendar>,
+    ): List<CalendarEvent> {
+        if (events.isEmpty() || calendars.isEmpty()) {
+            return events
+        }
+        val colors = calendars.associate { it.id to it.color }
+        return events.map { event ->
+            if (event.calendarColor != null) {
+                event
+            } else {
+                event.copy(calendarColor = colors[event.calendarId])
+            }
         }
     }
 
@@ -181,7 +201,8 @@ class CalendarRepository(
                             .put("allDay", event.allDay)
                             .put("start", event.start.format(CacheDateTime))
                             .put("end", event.end.format(CacheDateTime))
-                            .put("calendarName", event.calendarName),
+                            .put("calendarName", event.calendarName)
+                            .put("calendarColor", event.calendarColor),
                     )
                 }
             })
@@ -232,6 +253,11 @@ class CalendarRepository(
                 start = start,
                 end = end,
                 calendarName = item.optString("calendarName").takeIf { it.isNotBlank() },
+                calendarColor = if (item.has("calendarColor") && !item.isNull("calendarColor")) {
+                    item.optInt("calendarColor")
+                } else {
+                    null
+                },
             )
         }
         return result
