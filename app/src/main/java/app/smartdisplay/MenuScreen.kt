@@ -1134,18 +1134,26 @@ private fun CalendarContent(
 ) {
     var sections by remember { mutableStateOf<CalendarDaySections?>(null) }
     var calendars by remember { mutableStateOf<List<DeviceCalendar>>(emptyList()) }
+    var loading by remember { mutableStateOf(hasPermission) }
     LaunchedEffect(hasPermission, now.toLocalDate()) {
         if (!hasPermission) {
             sections = null
+            calendars = emptyList()
+            loading = false
             return@LaunchedEffect
         }
-        val loaded = withContext(Dispatchers.IO) {
-            repository.syncGoogleCalendars()
-            val all = repository.loadCalendars()
-            all to repository.loadMenuSections(all.map { it.id }.toSet(), now)
+        loading = true
+        try {
+            val loaded = withContext(Dispatchers.IO) {
+                repository.syncGoogleCalendars()
+                val all = repository.loadCalendars()
+                all to repository.loadMenuSections(all.map { it.id }.toSet(), now)
+            }
+            calendars = loaded.first
+            sections = loaded.second
+        } finally {
+            loading = false
         }
-        calendars = loaded.first
-        sections = loaded.second
     }
     val timeFormatter = remember { DateTimeFormatter.ofPattern("H:mm") }
     val weekDateFormatter = remember {
@@ -1162,6 +1170,14 @@ private fun CalendarContent(
                 title = "アプリの設定を開く",
                 subtitle = "端末のこのアプリの設定画面で権限を変更できます",
                 onClick = onOpenAppSettings,
+            )
+            return@MenuSubpageColumn
+        }
+        if (loading) {
+            Text(
+                text = "読み込み中…",
+                color = Color.White.copy(alpha = 0.65f),
+                fontSize = 18.sp,
             )
             return@MenuSubpageColumn
         }
