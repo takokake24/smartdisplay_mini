@@ -34,7 +34,7 @@ class KeepAliveService : Service() {
                     stopForegroundAndSelf()
                     return START_NOT_STICKY
                 }
-                startAsForeground(runtime.presenceGate.mayPlay)
+                startAsForeground(runtime.keepAliveAudibleState().mayPlay)
                 return START_NOT_STICKY
             }
             ActionHide -> {
@@ -47,7 +47,8 @@ class KeepAliveService : Service() {
                     stopForegroundAndSelf()
                     return START_NOT_STICKY
                 }
-                val mayPlay = intent?.getBooleanExtra(ExtraMayPlay, true) ?: true
+                val mayPlay = intent?.getBooleanExtra(ExtraMayPlay, true)
+                    ?: runtime.keepAliveAudibleState().mayPlay
                 startAsForeground(mayPlay)
                 return START_NOT_STICKY
             }
@@ -89,14 +90,13 @@ class KeepAliveService : Service() {
     }
 
     private fun buildNotification(mayPlay: Boolean): Notification {
-        val runtime = KeepAliveRuntime.from(this).ensureStarted()
-        val jihouOn = runtime.jihouSettings.anyEnabled
-        val notificationOn = runtime.notificationAnnounceSettings.speechEnabled
+        val state = KeepAliveRuntime.from(this).keepAliveAudibleState()
         val title = getString(
             when {
-                jihouOn && notificationOn -> R.string.keep_alive_title_both
-                jihouOn -> R.string.keep_alive_title_jihou
-                notificationOn -> R.string.keep_alive_title_notification
+                state.jihouActive && state.notificationActive ->
+                    R.string.keep_alive_title_both
+                state.jihouActive -> R.string.keep_alive_title_jihou
+                state.notificationActive -> R.string.keep_alive_title_notification
                 else -> R.string.keep_alive_title_stopped
             },
         )

@@ -82,6 +82,7 @@ class SoundPresenceGate(context: Context) {
         private set
 
     private var onMayPlayChanged: ((Boolean) -> Unit)? = null
+    private var onRecomputed: (() -> Unit)? = null
     private val audibleRevokedListeners = CopyOnWriteArrayList<() -> Unit>()
 
     fun mayPlayNow(): Boolean {
@@ -91,6 +92,11 @@ class SoundPresenceGate(context: Context) {
 
     fun setOnMayPlayChanged(listener: ((Boolean) -> Unit)?) {
         onMayPlayChanged = listener
+    }
+
+    /** Wi-Fi / Bluetooth など接続状態の再計算のたびに呼ぶ（mayPlay が変わらなくても）。 */
+    fun setOnRecomputed(listener: (() -> Unit)?) {
+        onRecomputed = listener
     }
 
     /**
@@ -134,6 +140,7 @@ class SoundPresenceGate(context: Context) {
         started = false
         awaySoundEnabledState = false
         onMayPlayChanged = null
+        onRecomputed = null
         audibleRevokedListeners.clear()
         handler.removeCallbacks(refreshRunnable)
         wifiCallback?.let { callback ->
@@ -240,6 +247,7 @@ class SoundPresenceGate(context: Context) {
         if (!started) {
             updateMayPlay(false)
             naturalAllow = false
+            onRecomputed?.invoke()
             return
         }
         val wifiConnected = wifiConnectedNow()
@@ -251,6 +259,7 @@ class SoundPresenceGate(context: Context) {
         }
         naturalAllow = nextNatural
         updateMayPlay(nextNatural || awaySoundEnabledState)
+        onRecomputed?.invoke()
     }
 
     private fun updateMayPlay(next: Boolean) {

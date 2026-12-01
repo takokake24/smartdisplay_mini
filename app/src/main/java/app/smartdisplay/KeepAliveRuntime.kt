@@ -34,6 +34,7 @@ class KeepAliveRuntime(private val app: Application) {
     private var started = false
     private var exiting = false
     private var notificationVisible = false
+    private var lastKeepAlivePresentation: String? = null
 
     lateinit var presenceGate: SoundPresenceGate
         private set
@@ -122,10 +123,8 @@ class KeepAliveRuntime(private val app: Application) {
                 settings = batteryAnnounceSettings,
                 isResident = { notificationVisible && !exiting },
             )
-            presenceGate.setOnMayPlayChanged { mayPlay ->
-                if (notificationVisible && !exiting) {
-                    KeepAliveService.refresh(app, mayPlay)
-                }
+            presenceGate.setOnRecomputed {
+                refreshKeepAliveNotificationIfChanged()
             }
             presenceGate.addOnAudibleRevoked {
                 silenceAudible()
@@ -152,11 +151,44 @@ class KeepAliveRuntime(private val app: Application) {
 
     fun shouldShowNotification(): Boolean = notificationVisible && !exiting
 
+    /**
+     * 常駐通知用の「いま鳴る状態」。
+     * 時報は接続状況ごとの設定、通知は読み上げ設定かつ外出抑制でないとき。
+     */
+    fun keepAliveAudibleState(): KeepAliveAudibleState {
+        ensureStarted()
+        val jihouActive = jihouSettings.allowsChime(
+            wifiConnected = presenceGate.wifiConnectedNow(),
+            bluetoothConnected = presenceGate.bluetoothAudioConnectedNow(),
+        )
+        val notificationActive =
+            notificationAnnounceSettings.speechEnabled && presenceGate.mayPlay
+        return KeepAliveAudibleState(
+            jihouActive = jihouActive,
+            notificationActive = notificationActive,
+            mayPlay = presenceGate.mayPlay,
+        )
+    }
+
+    private fun refreshKeepAliveNotificationIfChanged() {
+        if (!notificationVisible || exiting || !started) {
+            return
+        }
+        val state = keepAliveAudibleState()
+        val presentation = state.presentationKey()
+        if (presentation == lastKeepAlivePresentation) {
+            return
+        }
+        lastKeepAlivePresentation = presentation
+        KeepAliveService.refresh(app, state.mayPlay)
+    }
+
     fun onAppForeground() {
         if (exiting) {
             return
         }
         notificationVisible = false
+        lastKeepAlivePresentation = null
         KeepAliveService.hide(app)
     }
 
@@ -166,7 +198,9 @@ class KeepAliveRuntime(private val app: Application) {
         }
         ensureStarted()
         notificationVisible = true
-        KeepAliveService.show(app, presenceGate.mayPlay)
+        val state = keepAliveAudibleState()
+        lastKeepAlivePresentation = state.presentationKey()
+        KeepAliveService.show(app, state.mayPlay)
     }
 
     fun enableAwaySound() {
@@ -216,4 +250,14 @@ class KeepAliveRuntime(private val app: Application) {
             return (context.applicationContext as SmartDisplayApp).keepAlive
         }
     }
+}
+
+/** 常駐通知に出す、時報／通知の現在の鳴動可否。 */
+data class KeepAliveAudibleState(
+    val jihouActive: Boolean,
+    val notificationActive: Boolean,
+    val mayPlay: Boolean,
+) {
+    fun presentationKey(): String =
+        "${jihouActive}:${notificationActive}:${mayPlay}"
 }
