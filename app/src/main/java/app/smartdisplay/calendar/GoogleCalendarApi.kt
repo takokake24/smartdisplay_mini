@@ -29,7 +29,7 @@ internal object GoogleCalendarApi {
         "items(id,summary,hidden,selected,backgroundColor,deleted)"
     private const val EventFields =
         "items(id,status,summary,start,end,attendees(self,responseStatus))"
-    private const val CalendarListUrl =
+    private val CalendarListUrl =
         "https://www.googleapis.com/calendar/v3/users/me/calendarList" +
             "?fields=${URLEncoder.encode(CalendarListFields, StandardCharsets.UTF_8)}"
     private val Rfc3339 = DateTimeFormatter.ISO_OFFSET_DATE_TIME

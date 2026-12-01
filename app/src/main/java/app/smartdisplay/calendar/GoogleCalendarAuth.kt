@@ -81,7 +81,6 @@ object GoogleCalendarAuth {
     fun authorizationRequest(): AuthorizationRequest {
         return AuthorizationRequest.builder()
             .setRequestedScopes(listOf(Scope(CalendarReadonlyScope)))
-            .filterByAuthorizedAccounts(false)
             .build()
     }
 
