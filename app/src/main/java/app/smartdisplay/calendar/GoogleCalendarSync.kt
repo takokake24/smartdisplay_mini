@@ -4,29 +4,38 @@ import android.Manifest
 import android.accounts.Account
 import android.content.ContentResolver
 import android.content.Context
-import android.content.SyncRequest
 import android.content.pm.PackageManager
+import android.database.ContentObserver
 import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
 import android.os.SystemClock
 import android.provider.CalendarContract
 import android.util.Log
 import androidx.core.content.ContextCompat
 import app.smartdisplay.util.InternetConnectivity
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.withContext
+import java.util.concurrent.atomic.AtomicBoolean
 
 /**
- * 端末の Google カレンダー同期を手動で起こし、完了（またはタイムアウト）まで待つ。
- * アカウントは READ_CALENDAR で見えるカレンダー行から取る。
+ * Google カレンダーのクラウド同期を起こし、完了（またはタイムアウト）まで待つ。
+ *
+ * 端末の予定プロバイダは [CalendarContract.AUTHORITY]。
+ * 実際のクラウド取得は Google カレンダーアプリの
+ * [GoogleCalendarAuthority]（extras の run_sync）側で行われることが多い。
  */
 internal object GoogleCalendarSync {
     private const val Tag = "GoogleCalendarSync"
     private const val GoogleAccountType = "com.google"
-    private const val Authority = CalendarContract.AUTHORITY
-    private const val DefaultTimeoutMs = 15_000L
+    private const val ProviderAuthority = CalendarContract.AUTHORITY
+    private const val GoogleCalendarAuthority = "com.google.android.calendar"
+    private const val RunSyncExtra = "run_sync"
+    private const val DefaultTimeoutMs = 20_000L
     private const val PollIntervalMs = 200L
-    /** 同期状態が見えない／すぐ始まらないときでも、反映を待つ最短時間 */
-    private const val MinWaitWhenUnobservedMs = 5_000L
-    private const val SettleAfterDoneMs = 400L
+    private const val MinWaitWhenUnobservedMs = 6_000L
+    private const val SettleAfterDoneMs = 500L
 
     suspend fun syncAndWait(
         context: Context,
@@ -34,9 +43,11 @@ internal object GoogleCalendarSync {
     ) {
         try {
             if (!InternetConnectivity.hasInternet()) {
+                Log.i(Tag, "skip sync: offline")
                 return
             }
             if (!hasCalendarPermission(context)) {
+                Log.i(Tag, "skip sync: no calendar permission")
                 return
             }
             val accounts = googleAccounts(context)
@@ -44,11 +55,15 @@ internal object GoogleCalendarSync {
                 Log.w(Tag, "no Google calendar accounts found")
                 return
             }
+            Log.i(Tag, "sync start accounts=${accounts.map { it.name }}")
             accounts.forEach { account ->
-                prepareAccount(account)
-                requestCalendarSync(account)
+                prepareAccount(account, ProviderAuthority)
+                prepareAccount(account, GoogleCalendarAuthority)
+                requestCalendarSync(account, ProviderAuthority, providerExtras())
+                requestCalendarSync(account, GoogleCalendarAuthority, googleCalendarExtras())
             }
-            waitForSync(accounts, timeoutMs)
+            waitForSync(context.applicationContext, accounts, timeoutMs)
+            Log.i(Tag, "sync wait finished")
         } catch (error: SecurityException) {
             Log.w(Tag, "calendar sync blocked", error)
         } catch (error: Exception) {
@@ -56,65 +71,106 @@ internal object GoogleCalendarSync {
         }
     }
 
-    private fun prepareAccount(account: Account) {
+    private fun prepareAccount(account: Account, authority: String) {
         runCatching {
-            if (ContentResolver.getIsSyncable(account, Authority) <= 0) {
-                ContentResolver.setIsSyncable(account, Authority, 1)
+            if (ContentResolver.getIsSyncable(account, authority) <= 0) {
+                ContentResolver.setIsSyncable(account, authority, 1)
             }
-            if (!ContentResolver.getSyncAutomatically(account, Authority)) {
-                ContentResolver.setSyncAutomatically(account, Authority, true)
+            if (!ContentResolver.getSyncAutomatically(account, authority)) {
+                ContentResolver.setSyncAutomatically(account, authority, true)
             }
         }.onFailure { error ->
-            Log.w(Tag, "prepareAccount failed for ${account.name}", error)
+            Log.w(Tag, "prepareAccount failed for ${account.name} $authority", error)
         }
     }
 
-    private fun requestCalendarSync(account: Account) {
-        val extras = Bundle().apply {
+    private fun providerExtras(): Bundle {
+        return Bundle().apply {
             putBoolean(ContentResolver.SYNC_EXTRAS_MANUAL, true)
             putBoolean(ContentResolver.SYNC_EXTRAS_EXPEDITED, true)
             putBoolean(ContentResolver.SYNC_EXTRAS_IGNORE_SETTINGS, true)
             putBoolean(ContentResolver.SYNC_EXTRAS_IGNORE_BACKOFF, true)
         }
+    }
+
+    private fun googleCalendarExtras(): Bundle {
+        return providerExtras().apply {
+            // Google カレンダーアプリの同期アダプタがクラウド取得に使うフラグ
+            putBoolean(RunSyncExtra, true)
+        }
+    }
+
+    private fun requestCalendarSync(account: Account, authority: String, extras: Bundle) {
         runCatching {
-            val request = SyncRequest.Builder()
-                .setSyncAdapter(account, Authority)
-                .setExpedited(true)
-                .setManual(true)
-                .syncOnce()
-                .setExtras(extras)
-                .build()
-            ContentResolver.requestSync(request)
-        }.recoverCatching {
-            ContentResolver.requestSync(account, Authority, extras)
+            ContentResolver.requestSync(account, authority, extras)
+            val pending = runCatching {
+                ContentResolver.isSyncPending(account, authority)
+            }.getOrNull()
+            val active = runCatching {
+                ContentResolver.isSyncActive(account, authority)
+            }.getOrNull()
+            Log.i(Tag, "requestSync ${account.name} $authority pending=$pending active=$active")
         }.onFailure { error ->
-            Log.w(Tag, "requestSync failed for ${account.name}", error)
+            Log.w(Tag, "requestSync failed for ${account.name} $authority", error)
         }
     }
 
-    private suspend fun waitForSync(accounts: List<Account>, timeoutMs: Long) {
-        val startedAt = SystemClock.elapsedRealtime()
-        var sawBusy = false
-        while (SystemClock.elapsedRealtime() - startedAt < timeoutMs) {
-            val busy = accounts.any { account -> isSyncBusy(account) }
-            val elapsed = SystemClock.elapsedRealtime() - startedAt
-            if (busy) {
-                sawBusy = true
-            } else if (sawBusy) {
-                delay(SettleAfterDoneMs)
-                return
-            } else if (elapsed >= MinWaitWhenUnobservedMs) {
-                // 状態が取れない端末でも、requestSync 後に数秒は待ってから読む
-                return
+    private suspend fun waitForSync(
+        context: Context,
+        accounts: List<Account>,
+        timeoutMs: Long,
+    ) {
+        val authorities = listOf(GoogleCalendarAuthority, ProviderAuthority)
+        val providerChanged = AtomicBoolean(false)
+        val observer = object : ContentObserver(Handler(Looper.getMainLooper())) {
+            override fun onChange(selfChange: Boolean) {
+                providerChanged.set(true)
             }
-            delay(PollIntervalMs)
+        }
+        withContext(Dispatchers.Main.immediate) {
+            context.contentResolver.registerContentObserver(
+                CalendarContract.Events.CONTENT_URI,
+                true,
+                observer,
+            )
+        }
+        try {
+            val startedAt = SystemClock.elapsedRealtime()
+            var sawBusy = false
+            while (SystemClock.elapsedRealtime() - startedAt < timeoutMs) {
+                if (providerChanged.get()) {
+                    Log.i(Tag, "provider changed")
+                    delay(SettleAfterDoneMs)
+                    return
+                }
+                val busy = accounts.any { account ->
+                    authorities.any { authority -> isSyncBusy(account, authority) }
+                }
+                val elapsed = SystemClock.elapsedRealtime() - startedAt
+                if (busy) {
+                    sawBusy = true
+                } else if (sawBusy) {
+                    Log.i(Tag, "sync became idle")
+                    delay(SettleAfterDoneMs)
+                    return
+                } else if (elapsed >= MinWaitWhenUnobservedMs) {
+                    Log.i(Tag, "sync status not observed; waited ${elapsed}ms")
+                    return
+                }
+                delay(PollIntervalMs)
+            }
+            Log.i(Tag, "sync wait timed out")
+        } finally {
+            withContext(Dispatchers.Main.immediate) {
+                context.contentResolver.unregisterContentObserver(observer)
+            }
         }
     }
 
-    private fun isSyncBusy(account: Account): Boolean {
+    private fun isSyncBusy(account: Account, authority: String): Boolean {
         return runCatching {
-            ContentResolver.isSyncPending(account, Authority) ||
-                ContentResolver.isSyncActive(account, Authority)
+            ContentResolver.isSyncPending(account, authority) ||
+                ContentResolver.isSyncActive(account, authority)
         }.getOrDefault(false)
     }
 
