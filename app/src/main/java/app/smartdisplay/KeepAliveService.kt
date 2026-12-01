@@ -16,7 +16,7 @@ import androidx.core.content.ContextCompat
 
 /**
  * mini固有: アプリ非表示中に時報・通知読み上げを続けるための常駐通知。
- * 表示中は出さない。休止中は「ONにする」で外出中も鳴らすと同じ効果。
+ * 表示中は出さない。外出抑制中は「通知読み上げをONにする」で外出中も鳴らすと同じ効果。
  */
 class KeepAliveService : Service() {
     override fun onBind(intent: Intent?): IBinder? = null
@@ -89,11 +89,15 @@ class KeepAliveService : Service() {
     }
 
     private fun buildNotification(mayPlay: Boolean): Notification {
+        val runtime = KeepAliveRuntime.from(this).ensureStarted()
+        val jihouOn = runtime.jihouSettings.anyEnabled
+        val notificationOn = runtime.notificationAnnounceSettings.speechEnabled
         val title = getString(
-            if (mayPlay) {
-                R.string.keep_alive_title_active
-            } else {
-                R.string.keep_alive_title_paused
+            when {
+                jihouOn && notificationOn -> R.string.keep_alive_title_both
+                jihouOn -> R.string.keep_alive_title_jihou
+                notificationOn -> R.string.keep_alive_title_notification
+                else -> R.string.keep_alive_title_stopped
             },
         )
         val openApp = PendingIntent.getActivity(

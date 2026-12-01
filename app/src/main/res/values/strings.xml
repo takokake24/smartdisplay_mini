@@ -3,8 +3,10 @@
     <string name="app_name">スマートディスプレイmini</string>
     <string name="keep_alive_channel_name">時報・通知読み上げ</string>
     <string name="keep_alive_channel_description">アプリを閉じているあいだも時報と通知読み上げを続けます</string>
-    <string name="keep_alive_title_active">時報・通知読み上げ起動中</string>
-    <string name="keep_alive_title_paused">時報・通知読み上げ休止中</string>
-    <string name="keep_alive_action_enable">ONにする</string>
+    <string name="keep_alive_title_both">時報・通知読み上げ起動中</string>
+    <string name="keep_alive_title_jihou">時報読み上げ起動中</string>
+    <string name="keep_alive_title_notification">通知読み上げ起動中</string>
+    <string name="keep_alive_title_stopped">停止中</string>
+    <string name="keep_alive_action_enable">通知読み上げをONにする</string>
     <string name="keep_alive_action_exit">終了</string>
 </resources>
