@@ -1,9 +1,16 @@
 package app.smartdisplay.jihou
 
+import android.app.AlarmManager
+import android.app.PendingIntent
+import android.content.BroadcastReceiver
 import android.content.Context
+import android.content.Intent
+import android.content.IntentFilter
 import android.media.AudioAttributes
 import android.media.AudioManager
 import android.media.MediaPlayer
+import android.os.Build
+import androidx.core.content.ContextCompat
 import app.smartdisplay.audio.SoundPresenceGate
 import app.smartdisplay.speech.AnnouncementGate
 import app.smartdisplay.speech.SpeechSpeaker
@@ -20,12 +27,14 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withTimeoutOrNull
 import java.time.LocalDateTime
 import java.time.ZoneId
 import java.time.temporal.ChronoUnit
+import kotlin.coroutines.resume
 
 class HourlyChimeController(
     context: Context,
@@ -664,8 +673,8 @@ class HourlyChimeController(
     }
 
     /**
-     * 壁時計までの待ち。長い delay 一発だと端末スリープ中に uptime が止まり、
-     * 復帰後に正時を過ぎてから発火するため、短く区切って都度壁時計を見直す。
+     * 壁時計までの待ち。
+     * 短い待ちは delay を区切って同期し、長い待ちは AlarmManager で Doze 中も起こす。
      */
     private suspend fun delayUntilWallClock(wallMillis: Long) {
         while (true) {
@@ -673,7 +682,88 @@ class HourlyChimeController(
             if (remaining <= 0L) {
                 return
             }
+            if (remaining > AlarmMinLeadMs) {
+                val fired = withTimeoutOrNull(remaining + AlarmSlackMs) {
+                    awaitExactWake(wallMillis)
+                } == true
+                if (fired) {
+                    continue
+                }
+            }
             delay(remaining.coerceAtMost(DelayChunkMs))
+        }
+    }
+
+    /**
+     * 正確な RTC アラームで起こす。失敗したら false（呼び出し側が delay にフォールバック）。
+     */
+    private suspend fun awaitExactWake(wallMillis: Long): Boolean {
+        val am = appContext.getSystemService(AlarmManager::class.java) ?: return false
+        val action = "${appContext.packageName}.action.JIHOU_WAKE"
+        val pi = PendingIntent.getBroadcast(
+            appContext,
+            WakeRequestCode,
+            Intent(action).setPackage(appContext.packageName),
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+        )
+        return suspendCancellableCoroutine { cont ->
+            lateinit var receiver: BroadcastReceiver
+            fun cleanup() {
+                runCatching { am.cancel(pi) }
+                runCatching { appContext.unregisterReceiver(receiver) }
+            }
+            receiver = object : BroadcastReceiver() {
+                override fun onReceive(context: Context?, intent: Intent?) {
+                    cleanup()
+                    if (cont.isActive) {
+                        cont.resume(true)
+                    }
+                }
+            }
+            val registered = runCatching {
+                ContextCompat.registerReceiver(
+                    appContext,
+                    receiver,
+                    IntentFilter(action),
+                    ContextCompat.RECEIVER_NOT_EXPORTED,
+                )
+            }.isSuccess
+            if (!registered) {
+                cont.resume(false)
+                return@suspendCancellableCoroutine
+            }
+            cont.invokeOnCancellation { cleanup() }
+            val scheduled = runCatching {
+                scheduleWakeAlarm(am, wallMillis, pi)
+            }.isSuccess
+            if (!scheduled) {
+                cleanup()
+                if (cont.isActive) {
+                    cont.resume(false)
+                }
+            }
+        }
+    }
+
+    private fun scheduleWakeAlarm(
+        am: AlarmManager,
+        wallMillis: Long,
+        pi: PendingIntent,
+    ) {
+        when {
+            Build.VERSION.SDK_INT >= Build.VERSION_CODES.S -> {
+                if (am.canScheduleExactAlarms()) {
+                    am.setExactAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, wallMillis, pi)
+                } else {
+                    am.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, wallMillis, pi)
+                }
+            }
+            Build.VERSION.SDK_INT >= Build.VERSION_CODES.M -> {
+                am.setExactAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, wallMillis, pi)
+            }
+            else -> {
+                am.setExact(AlarmManager.RTC_WAKEUP, wallMillis, pi)
+            }
         }
     }
 
@@ -930,6 +1020,11 @@ class HourlyChimeController(
         const val MaxLateAnnouncementMs = 3_000L
         /** スケジュール待ちを壁時計に同期し直す間隔 */
         const val DelayChunkMs = 1_000L
+        /** これより長い待ちは AlarmManager で起こす */
+        const val AlarmMinLeadMs = 5_000L
+        /** アラーム待ちの上限余裕（発火漏れ時のフォールバック用） */
+        const val AlarmSlackMs = 60_000L
+        const val WakeRequestCode = 7101
         /** 通常時の時報メロディ音量（他の効果音より少し控えめ） */
         const val NormalVolume = 0.90f
         /** 通知読み上げ中の時報メロディ音量 */
