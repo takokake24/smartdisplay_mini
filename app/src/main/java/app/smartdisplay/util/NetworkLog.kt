@@ -105,6 +105,18 @@ object NetworkLog {
         }
     }
 
+    /** HTTP 以外の結果も通信ログに残す（認可の成否など）。 */
+    fun record(category: NetworkLogCategory, destination: String, result: String) {
+        val now = LocalDateTime.now()
+        append(
+            category = category,
+            destination = destination,
+            startedAt = now,
+            endedAt = now,
+            result = result,
+        )
+    }
+
     private fun append(
         category: NetworkLogCategory,
         destination: String,

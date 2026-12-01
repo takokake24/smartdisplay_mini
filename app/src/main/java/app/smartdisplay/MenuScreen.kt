@@ -93,6 +93,7 @@ import app.smartdisplay.calendar.CalendarEvent
 import app.smartdisplay.calendar.CalendarRepository
 import app.smartdisplay.calendar.DeviceCalendar
 import app.smartdisplay.calendar.GoogleCalendarAuth
+import app.smartdisplay.calendar.UnauthorizedCalendarException
 import app.smartdisplay.calendar.displayTitle
 import app.smartdisplay.calendar.rememberGoogleCalendarLinker
 import app.smartdisplay.calendar.runCalendarFetch
@@ -181,7 +182,7 @@ fun MenuScreen(
     val linkGoogleCalendar = rememberGoogleCalendarLinker(
         onLinked = { token ->
             calendarLinked = true
-            GoogleCalendarAuth.cacheAccessToken(token)
+            GoogleCalendarAuth.cacheAccessToken(context, token)
             calendarRefreshKey += 1
             page = MenuPage.Calendar
         },
@@ -1124,7 +1125,7 @@ private fun CalendarContent(
     val context = LocalContext.current
     var sections by remember { mutableStateOf<CalendarDaySections?>(null) }
     var calendars by remember { mutableStateOf<List<DeviceCalendar>>(emptyList()) }
-    var loading by remember { mutableStateOf(linked) }
+    var loading by remember { mutableStateOf(false) }
     var loadFailed by remember { mutableStateOf(false) }
     LaunchedEffect(linked, refreshKey, now.toLocalDate()) {
         if (!linked) {
@@ -1162,6 +1163,11 @@ private fun CalendarContent(
                 calendars = loaded.first
                 sections = loaded.second
             }
+        } catch (_: UnauthorizedCalendarException) {
+            GoogleCalendarAuth.clearAccessToken(context)
+            loadFailed = true
+            calendars = emptyList()
+            sections = null
         } catch (_: Exception) {
             loadFailed = true
             calendars = withContext(Dispatchers.IO) { repository.loadCalendars() }
@@ -1200,13 +1206,13 @@ private fun CalendarContent(
         }
         if (loadFailed && calendars.isEmpty()) {
             Text(
-                text = "予定の取得に失敗しました",
+                text = "予定の取得に失敗しました。再連携してみてください",
                 color = Color.White.copy(alpha = 0.65f),
                 fontSize = 18.sp,
             )
             SettingsItem(
-                title = "再試行",
-                subtitle = "Googleカレンダーから予定を取得します",
+                title = "Googleカレンダーを再連携",
+                subtitle = "読み取り専用で予定を取得します",
                 onClick = onRequestLink,
             )
             return@MenuSubpageColumn

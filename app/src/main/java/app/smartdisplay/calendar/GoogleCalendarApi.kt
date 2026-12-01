@@ -16,6 +16,8 @@ import java.time.ZoneId
 import java.time.ZoneOffset
 import java.time.format.DateTimeFormatter
 
+class UnauthorizedCalendarException(message: String) : IllegalStateException(message)
+
 internal object GoogleCalendarApi {
     private const val CalendarListUrl =
         "https://www.googleapis.com/calendar/v3/users/me/calendarList"
@@ -189,6 +191,9 @@ internal object GoogleCalendarApi {
                 val text = stream?.use { input ->
                     BufferedReader(InputStreamReader(input, StandardCharsets.UTF_8)).readText()
                 }.orEmpty()
+                if (code == 401 || code == 403) {
+                    throw UnauthorizedCalendarException("Google Calendar API HTTP $code: $text")
+                }
                 if (code !in 200..299) {
                     throw IllegalStateException("Google Calendar API HTTP $code: $text")
                 }

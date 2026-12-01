@@ -34,7 +34,7 @@ fun rememberGoogleCalendarLinker(
     }
     return {
         scope.launch {
-            when (val auth = GoogleCalendarAuth.authorize(context)) {
+            when (val auth = GoogleCalendarAuth.authorize(context, recordLog = true)) {
                 is GoogleCalendarAuth.AuthResult.Ready -> onLinked(auth.accessToken)
                 is GoogleCalendarAuth.AuthResult.NeedsUi -> {
                     runCatching {
