@@ -31,7 +31,10 @@ class CalendarRepository(
     fun isLinked(): Boolean = GoogleCalendarAuth.isLinked(appContext)
 
     /** メニュー向け。API から取ってキャッシュする。 */
-    fun refresh(accessToken: String) {
+    fun refresh(
+        accessToken: String,
+        disabledCalendarIds: Set<String> = emptySet(),
+    ) {
         val now = LocalDateTime.now(zoneId)
         val rangeStart = now.toLocalDate().atStartOfDay()
         val rangeEnd = now.toLocalDate().plusDays(8).atStartOfDay()
@@ -40,6 +43,7 @@ class CalendarRepository(
             rangeStart = rangeStart,
             rangeEnd = rangeEnd,
             zoneId = zoneId,
+            disabledCalendarIds = disabledCalendarIds,
         )
         synchronized(lock) {
             cachedCalendars = snapshot.calendars

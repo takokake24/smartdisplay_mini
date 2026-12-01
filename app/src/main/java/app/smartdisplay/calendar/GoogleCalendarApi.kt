@@ -15,6 +15,9 @@ import java.time.LocalDateTime
 import java.time.ZoneId
 import java.time.ZoneOffset
 import java.time.format.DateTimeFormatter
+import java.util.concurrent.Executors
+import java.util.concurrent.Future
+import java.util.concurrent.TimeUnit
 
 class UnauthorizedCalendarException(message: String) : IllegalStateException(message)
 
@@ -22,9 +25,15 @@ class UnauthorizedCalendarException(message: String) : IllegalStateException(mes
 class CalendarApiAccessException(message: String) : IllegalStateException(message)
 
 internal object GoogleCalendarApi {
+    private const val CalendarListFields =
+        "items(id,summary,hidden,selected,backgroundColor,deleted)"
+    private const val EventFields =
+        "items(id,status,summary,start,end,attendees(self,responseStatus))"
     private const val CalendarListUrl =
-        "https://www.googleapis.com/calendar/v3/users/me/calendarList"
+        "https://www.googleapis.com/calendar/v3/users/me/calendarList" +
+            "?fields=${URLEncoder.encode(CalendarListFields, StandardCharsets.UTF_8)}"
     private val Rfc3339 = DateTimeFormatter.ISO_OFFSET_DATE_TIME
+    private const val MaxEventFetchParallelism = 8
 
     data class FetchedSnapshot(
         val calendars: List<DeviceCalendar>,
@@ -36,20 +45,63 @@ internal object GoogleCalendarApi {
         rangeStart: LocalDateTime,
         rangeEnd: LocalDateTime,
         zoneId: ZoneId,
+        disabledCalendarIds: Set<String> = emptySet(),
     ): FetchedSnapshot {
         val calendars = fetchCalendars(accessToken)
-        val events = calendars.flatMap { calendar ->
-            runCatching {
+        val targets = calendars.filter { it.id !in disabledCalendarIds }
+        val events = fetchEventsParallel(
+            accessToken = accessToken,
+            calendars = targets,
+            rangeStart = rangeStart,
+            rangeEnd = rangeEnd,
+            zoneId = zoneId,
+        )
+        return FetchedSnapshot(calendars = calendars, events = events)
+    }
+
+    private fun fetchEventsParallel(
+        accessToken: String,
+        calendars: List<DeviceCalendar>,
+        rangeStart: LocalDateTime,
+        rangeEnd: LocalDateTime,
+        zoneId: ZoneId,
+    ): List<CalendarEvent> {
+        if (calendars.isEmpty()) {
+            return emptyList()
+        }
+        if (calendars.size == 1) {
+            return runCatching {
                 fetchEvents(
                     accessToken = accessToken,
-                    calendar = calendar,
+                    calendar = calendars[0],
                     rangeStart = rangeStart,
                     rangeEnd = rangeEnd,
                     zoneId = zoneId,
                 )
             }.getOrDefault(emptyList())
         }
-        return FetchedSnapshot(calendars = calendars, events = events)
+        val poolSize = minOf(calendars.size, MaxEventFetchParallelism)
+        val executor = Executors.newFixedThreadPool(poolSize)
+        return try {
+            val futures: List<Future<List<CalendarEvent>>> = calendars.map { calendar ->
+                executor.submit<List<CalendarEvent>> {
+                    runCatching {
+                        fetchEvents(
+                            accessToken = accessToken,
+                            calendar = calendar,
+                            rangeStart = rangeStart,
+                            rangeEnd = rangeEnd,
+                            zoneId = zoneId,
+                        )
+                    }.getOrDefault(emptyList())
+                }
+            }
+            futures.flatMap { future ->
+                runCatching { future.get(30, TimeUnit.SECONDS) }.getOrDefault(emptyList())
+            }
+        } finally {
+            executor.shutdownNow()
+        }
     }
 
     private fun fetchCalendars(accessToken: String): List<DeviceCalendar> {
@@ -98,6 +150,7 @@ internal object GoogleCalendarApi {
             append("&orderBy=startTime")
             append("&showDeleted=false")
             append("&maxResults=250")
+            append("&fields=").append(URLEncoder.encode(EventFields, StandardCharsets.UTF_8))
             append("&timeMin=").append(URLEncoder.encode(timeMin, StandardCharsets.UTF_8))
             append("&timeMax=").append(URLEncoder.encode(timeMax, StandardCharsets.UTF_8))
         }
