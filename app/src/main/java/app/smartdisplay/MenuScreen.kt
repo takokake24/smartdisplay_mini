@@ -1184,7 +1184,9 @@ private fun CalendarContent(
     var loading by remember { mutableStateOf(false) }
     var loadFailed by remember { mutableStateOf(false) }
     var loadErrorMessage by remember { mutableStateOf<String?>(null) }
-    LaunchedEffect(linked, refreshKey, now.toLocalDate()) {
+    // 表示はキャッシュのみ。API 取得は更新ボタンで refreshKey が増えたときだけ
+    var handledRefreshKey by remember { mutableIntStateOf(refreshKey) }
+    LaunchedEffect(linked, now.toLocalDate(), settings.disabledCalendarIds) {
         if (!linked) {
             sections = null
             calendars = emptyList()
@@ -1193,15 +1195,22 @@ private fun CalendarContent(
             loadErrorMessage = null
             return@LaunchedEffect
         }
-        // まず前回キャッシュを出してから取り直す
         val cachedCalendars = withContext(Dispatchers.IO) { repository.loadCalendars() }
         calendars = cachedCalendars
-        if (cachedCalendars.isNotEmpty()) {
-            val enabledIds = settings.enabledIdsAmong(cachedCalendars)
-            sections = withContext(Dispatchers.IO) {
-                repository.loadMenuSections(enabledIds, now)
-            }
+        if (cachedCalendars.isEmpty()) {
+            sections = null
+            return@LaunchedEffect
         }
+        val enabledIds = settings.enabledIdsAmong(cachedCalendars)
+        sections = withContext(Dispatchers.IO) {
+            repository.loadMenuSections(enabledIds, now)
+        }
+    }
+    LaunchedEffect(refreshKey) {
+        if (!linked || refreshKey == handledRefreshKey) {
+            return@LaunchedEffect
+        }
+        handledRefreshKey = refreshKey
         loading = true
         loadFailed = false
         loadErrorMessage = null
@@ -1247,15 +1256,6 @@ private fun CalendarContent(
             }
         } finally {
             loading = false
-        }
-    }
-    LaunchedEffect(calendars, settings.disabledCalendarIds, now) {
-        if (!linked || loading || calendars.isEmpty()) {
-            return@LaunchedEffect
-        }
-        val enabledIds = settings.enabledIdsAmong(calendars)
-        sections = withContext(Dispatchers.IO) {
-            repository.loadMenuSections(enabledIds, now)
         }
     }
     val timeFormatter = remember { DateTimeFormatter.ofPattern("H:mm") }

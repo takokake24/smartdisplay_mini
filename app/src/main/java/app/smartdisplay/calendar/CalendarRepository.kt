@@ -12,7 +12,8 @@ import java.time.format.DateTimeFormatter
 
 /**
  * Google Calendar API の予定をキャッシュして読む。
- * メニュー表示・起動直後と毎時0/15/30/45分・画面の更新ボタンで [refresh] する。
+ * 起動直後と毎時0/15/30/45分・画面の更新ボタンで [refresh] する。
+ * メニュー表示はキャッシュだけを使う。
  */
 class CalendarRepository(
     context: Context,
