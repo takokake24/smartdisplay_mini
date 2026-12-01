@@ -93,6 +93,7 @@ import app.smartdisplay.calendar.CalendarEvent
 import app.smartdisplay.calendar.CalendarRepository
 import app.smartdisplay.calendar.DeviceCalendar
 import app.smartdisplay.calendar.GoogleCalendarAuth
+import app.smartdisplay.calendar.CalendarApiAccessException
 import app.smartdisplay.calendar.UnauthorizedCalendarException
 import app.smartdisplay.calendar.displayTitle
 import app.smartdisplay.calendar.rememberGoogleCalendarLinker
@@ -120,6 +121,19 @@ import java.time.format.DateTimeFormatter
 import java.time.format.FormatStyle
 import java.util.Locale
 import kotlin.math.roundToInt
+
+private fun calendarAccessHint(raw: String?): String {
+    val text = raw.orEmpty().lowercase()
+    return when {
+        text.contains("accessnotconfigured") ||
+            text.contains("has not been used") ||
+            text.contains("is disabled") ->
+            "Google Cloud で Calendar API が有効になっていません"
+        text.contains("access_denied") || text.contains("permission_denied") ->
+            "カレンダーへのアクセスが拒否されました。同意画面とテストユーザーを確認してください"
+        else -> raw?.takeIf { it.isNotBlank() } ?: "カレンダー API へのアクセスが拒否されました（403）"
+    }
+}
 
 private const val VolumeChangedAction = "android.media.VOLUME_CHANGED_ACTION"
 private const val ExtraVolumeStreamType = "android.media.EXTRA_VOLUME_STREAM_TYPE"
@@ -1127,21 +1141,25 @@ private fun CalendarContent(
     var calendars by remember { mutableStateOf<List<DeviceCalendar>>(emptyList()) }
     var loading by remember { mutableStateOf(false) }
     var loadFailed by remember { mutableStateOf(false) }
+    var loadErrorMessage by remember { mutableStateOf<String?>(null) }
     LaunchedEffect(linked, refreshKey, now.toLocalDate()) {
         if (!linked) {
             sections = null
             calendars = emptyList()
             loading = false
             loadFailed = false
+            loadErrorMessage = null
             return@LaunchedEffect
         }
         loading = true
         loadFailed = false
+        loadErrorMessage = null
         try {
             val auth = GoogleCalendarAuth.accessToken(context)
             val token = (auth as? GoogleCalendarAuth.AuthResult.Ready)?.accessToken
             if (token == null) {
                 loadFailed = true
+                loadErrorMessage = "Google連携の有効期限が切れています。再連携してください"
                 calendars = withContext(Dispatchers.IO) { repository.loadCalendars() }
                 sections = withContext(Dispatchers.IO) {
                     repository.loadMenuSections(calendars.map { it.id }.toSet(), now)
@@ -1155,6 +1173,7 @@ private fun CalendarContent(
             }
             if (loaded == null) {
                 loadFailed = true
+                loadErrorMessage = "予定の取得がタイムアウトしました"
                 calendars = withContext(Dispatchers.IO) { repository.loadCalendars() }
                 sections = withContext(Dispatchers.IO) {
                     repository.loadMenuSections(calendars.map { it.id }.toSet(), now)
@@ -1166,10 +1185,19 @@ private fun CalendarContent(
         } catch (_: UnauthorizedCalendarException) {
             GoogleCalendarAuth.clearAccessToken(context)
             loadFailed = true
+            loadErrorMessage = "カレンダー権限が不足しています。再連携してください"
             calendars = emptyList()
             sections = null
+        } catch (error: CalendarApiAccessException) {
+            loadFailed = true
+            loadErrorMessage = calendarAccessHint(error.message)
+            calendars = withContext(Dispatchers.IO) { repository.loadCalendars() }
+            sections = withContext(Dispatchers.IO) {
+                repository.loadMenuSections(calendars.map { it.id }.toSet(), now)
+            }
         } catch (_: Exception) {
             loadFailed = true
+            loadErrorMessage = "予定の取得に失敗しました"
             calendars = withContext(Dispatchers.IO) { repository.loadCalendars() }
             sections = withContext(Dispatchers.IO) {
                 repository.loadMenuSections(calendars.map { it.id }.toSet(), now)
@@ -1206,7 +1234,7 @@ private fun CalendarContent(
         }
         if (loadFailed && calendars.isEmpty()) {
             Text(
-                text = "予定の取得に失敗しました。再連携してみてください",
+                text = loadErrorMessage ?: "予定の取得に失敗しました",
                 color = Color.White.copy(alpha = 0.65f),
                 fontSize = 18.sp,
             )

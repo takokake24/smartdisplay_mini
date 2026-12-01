@@ -18,6 +18,9 @@ import java.time.format.DateTimeFormatter
 
 class UnauthorizedCalendarException(message: String) : IllegalStateException(message)
 
+/** Calendar API がプロジェクトで無効など、再ログインでは直らない 403。 */
+class CalendarApiAccessException(message: String) : IllegalStateException(message)
+
 internal object GoogleCalendarApi {
     private const val CalendarListUrl =
         "https://www.googleapis.com/calendar/v3/users/me/calendarList"
@@ -191,16 +194,56 @@ internal object GoogleCalendarApi {
                 val text = stream?.use { input ->
                     BufferedReader(InputStreamReader(input, StandardCharsets.UTF_8)).readText()
                 }.orEmpty()
-                if (code == 401 || code == 403) {
-                    throw UnauthorizedCalendarException("Google Calendar API HTTP $code: $text")
-                }
                 if (code !in 200..299) {
-                    throw IllegalStateException("Google Calendar API HTTP $code: $text")
+                    throw apiException(code, text)
                 }
                 JSONObject(text.ifBlank { "{}" })
             } finally {
                 connection.disconnect()
             }
+        }
+    }
+
+    private fun apiException(code: Int, body: String): Exception {
+        val summary = summarizeGoogleError(code, body)
+        return when {
+            code == 401 || isAuthScopeDenied(body) -> UnauthorizedCalendarException(summary)
+            code == 403 -> CalendarApiAccessException(summary)
+            else -> IllegalStateException(summary)
+        }
+    }
+
+    private fun isAuthScopeDenied(body: String): Boolean {
+        val lower = body.lowercase()
+        return lower.contains("insufficient") && lower.contains("scope") ||
+            lower.contains("access_token_scope_insufficient") ||
+            lower.contains("autherror")
+    }
+
+    private fun summarizeGoogleError(code: Int, body: String): String {
+        val parsed = runCatching { JSONObject(body) }.getOrNull()
+        val error = parsed?.optJSONObject("error")
+        val message = error?.optString("message")?.takeIf { it.isNotBlank() }
+        val reason = error?.optJSONArray("errors")
+            ?.optJSONObject(0)
+            ?.optString("reason")
+            ?.takeIf { it.isNotBlank() }
+        val status = error?.optString("status")?.takeIf { it.isNotBlank() }
+        val detail = buildString {
+            append("HTTP ").append(code)
+            if (reason != null) {
+                append(' ').append(reason)
+            } else if (status != null) {
+                append(' ').append(status)
+            }
+            if (message != null) {
+                append(": ").append(message.take(180))
+            }
+        }
+        return if (detail == "HTTP $code") {
+            "Google Calendar API HTTP $code: ${body.take(180)}"
+        } else {
+            "Google Calendar API $detail"
         }
     }
 }
