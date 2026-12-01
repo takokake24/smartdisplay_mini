@@ -24,6 +24,11 @@ class CalendarRepository(
         ) == PackageManager.PERMISSION_GRANTED
     }
 
+    /** Google カレンダーを同期し、完了かタイムアウトまで待ってから予定を読むときに使う。 */
+    suspend fun syncGoogleCalendars(timeoutMs: Long = 12_000L) {
+        GoogleCalendarSync.syncAndWait(appContext, timeoutMs)
+    }
+
     fun loadCalendars(): List<DeviceCalendar> {
         if (!hasPermission()) {
             return emptyList()

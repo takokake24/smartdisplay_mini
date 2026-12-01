@@ -1140,6 +1140,7 @@ private fun CalendarContent(
             return@LaunchedEffect
         }
         val loaded = withContext(Dispatchers.IO) {
+            repository.syncGoogleCalendars()
             val all = repository.loadCalendars()
             all to repository.loadMenuSections(all.map { it.id }.toSet(), now)
         }
