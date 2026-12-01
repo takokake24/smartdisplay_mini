@@ -12,7 +12,7 @@ import java.time.format.DateTimeFormatter
 
 /**
  * Google Calendar API の予定をキャッシュして読む。
- * メニュー表示のときに [refresh] で取り直す。
+ * メニュー表示・15分ごとの自動取得・画面の更新ボタンで [refresh] する。
  */
 class CalendarRepository(
     context: Context,

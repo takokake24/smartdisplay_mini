@@ -68,6 +68,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
+import app.smartdisplay.calendar.rememberCalendarRefreshMonitor
 import app.smartdisplay.jihou.holidayAndSeasonalLabel
 import app.smartdisplay.media.ArtworkFrame
 import app.smartdisplay.media.SystemMedia
@@ -115,6 +116,7 @@ fun ClockScreen() {
         InternetConnectivity.start(context)
         onDispose { InternetConnectivity.stop() }
     }
+    rememberCalendarRefreshMonitor()
     val online by InternetConnectivity.online.collectAsState()
     val soundPresenceGate = runtime.presenceGate
     val effects = runtime.effects

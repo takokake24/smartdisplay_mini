@@ -109,6 +109,7 @@ import app.smartdisplay.speech.AnnouncementGate
 import app.smartdisplay.switchbot.DeviceControlContent
 import app.smartdisplay.switchbot.QuickActionsEntry
 import app.smartdisplay.ui.Panel
+import app.smartdisplay.ui.RefreshChip
 import app.smartdisplay.util.NetworkLog
 import app.smartdisplay.util.NetworkLogCategory
 import app.smartdisplay.util.NetworkLogEntry
@@ -412,6 +413,10 @@ fun MenuScreen(
                 onRequestLink = {
                     onTapSound()
                     linkGoogleCalendar()
+                },
+                onRefresh = {
+                    onTapSound()
+                    calendarRefreshKey += 1
                 },
                 modifier = Modifier
                     .fillMaxWidth()
@@ -1134,6 +1139,7 @@ private fun CalendarContent(
     linked: Boolean,
     refreshKey: Int,
     onRequestLink: () -> Unit,
+    onRefresh: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val context = LocalContext.current
@@ -1210,7 +1216,20 @@ private fun CalendarContent(
     val weekDateFormatter = remember {
         DateTimeFormatter.ofPattern("M月d日（E）", Locale.JAPANESE)
     }
-    MenuSubpageColumn(title = "カレンダー", modifier = modifier) {
+    MenuSubpageColumn(
+        title = "カレンダー",
+        modifier = modifier,
+        headerAction = if (linked) {
+            {
+                RefreshChip(
+                    enabled = !loading,
+                    onClick = onRefresh,
+                )
+            }
+        } else {
+            null
+        },
+    ) {
         if (!linked) {
             Text(
                 text = "Googleカレンダーを連携すると、予定を表示できます",
