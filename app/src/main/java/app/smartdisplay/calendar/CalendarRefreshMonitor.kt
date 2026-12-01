@@ -26,6 +26,7 @@ import java.time.temporal.ChronoUnit
  */
 class CalendarRefreshMonitor(
     context: Context,
+    private val settings: CalendarSettings,
     private val zoneId: ZoneId = ZoneId.systemDefault(),
 ) {
     private val appContext = context.applicationContext
@@ -75,8 +76,9 @@ class CalendarRefreshMonitor(
         }
         val auth = GoogleCalendarAuth.accessToken(appContext)
         val token = (auth as? GoogleCalendarAuth.AuthResult.Ready)?.accessToken ?: return
+        val disabledIds = settings.disabledCalendarIds
         runCalendarFetch {
-            repository.refresh(token)
+            repository.refresh(token, disabledIds)
         }
     }
 }
@@ -94,10 +96,15 @@ internal fun millisUntilNextQuarterHour(now: LocalDateTime): Long {
 }
 
 @Composable
-fun rememberCalendarRefreshMonitor(): CalendarRefreshMonitor {
+fun rememberCalendarRefreshMonitor(
+    settings: CalendarSettings,
+): CalendarRefreshMonitor {
     val context = LocalContext.current
-    val monitor = remember {
-        CalendarRefreshMonitor(context.applicationContext)
+    val monitor = remember(settings) {
+        CalendarRefreshMonitor(
+            context = context.applicationContext,
+            settings = settings,
+        )
     }
     DisposableEffect(monitor) {
         monitor.start()

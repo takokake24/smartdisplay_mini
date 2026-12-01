@@ -91,6 +91,7 @@ import app.smartdisplay.battery.BatteryAnnounceSettings
 import app.smartdisplay.calendar.CalendarDaySections
 import app.smartdisplay.calendar.CalendarEvent
 import app.smartdisplay.calendar.CalendarRepository
+import app.smartdisplay.calendar.CalendarSettings
 import app.smartdisplay.calendar.DeviceCalendar
 import app.smartdisplay.calendar.GoogleCalendarAuth
 import app.smartdisplay.calendar.CalendarApiAccessException
@@ -145,6 +146,7 @@ private enum class MenuPage {
     NotificationSettings,
     JihouSettings,
     AudioPrioritySettings,
+    CalendarSettings,
     TestExecution,
     JihouTest,
     Music,
@@ -162,6 +164,7 @@ fun MenuScreen(
     audioPrioritySettings: AudioPrioritySettings,
     notificationAnnounceSettings: NotificationAnnounceSettings,
     batteryAnnounceSettings: BatteryAnnounceSettings,
+    calendarSettings: CalendarSettings,
     soundPresenceGate: SoundPresenceGate,
     chimeController: HourlyChimeController,
     announcementGate: AnnouncementGate,
@@ -194,19 +197,26 @@ fun MenuScreen(
         mutableStateOf(GoogleCalendarAuth.isLinked(context))
     }
     var calendarRefreshKey by remember { mutableIntStateOf(0) }
+    var pendingCalendarPage by remember { mutableStateOf<MenuPage?>(null) }
     val linkGoogleCalendar = rememberGoogleCalendarLinker(
         onLinked = { token ->
             calendarLinked = true
             GoogleCalendarAuth.cacheAccessToken(context, token)
+            val target = pendingCalendarPage
+            pendingCalendarPage = null
             calendarRefreshKey += 1
-            page = MenuPage.Calendar
+            page = target ?: MenuPage.Calendar
+        },
+        onFailed = {
+            pendingCalendarPage = null
         },
     )
 
-    fun openCalendar() {
+    fun openWithCalendarLink(target: MenuPage) {
         if (calendarLinked) {
-            page = MenuPage.Calendar
+            page = target
         } else {
+            pendingCalendarPage = target
             linkGoogleCalendar()
         }
     }
@@ -223,6 +233,7 @@ fun MenuScreen(
             MenuPage.NotificationSettings,
             MenuPage.JihouSettings,
             MenuPage.AudioPrioritySettings,
+            MenuPage.CalendarSettings,
             MenuPage.TestExecution,
             MenuPage.NetworkLog,
             MenuPage.SoundTest,
@@ -280,7 +291,7 @@ fun MenuScreen(
                 },
                 onOpenCalendar = {
                     onTapSound()
-                    openCalendar()
+                    openWithCalendarLink(MenuPage.Calendar)
                 },
                 onOpenObservances = {
                     onTapSound()
@@ -320,6 +331,10 @@ fun MenuScreen(
                     onTapSound()
                     page = MenuPage.AudioPrioritySettings
                 },
+                onOpenCalendarSettings = {
+                    onTapSound()
+                    openWithCalendarLink(MenuPage.CalendarSettings)
+                },
                 onOpenTestExecution = {
                     onTapSound()
                     page = MenuPage.TestExecution
@@ -332,6 +347,20 @@ fun MenuScreen(
                     onTapSound()
                     page = MenuPage.SoundTest
                 },
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .weight(1f),
+            )
+            MenuPage.CalendarSettings -> CalendarSettingsContent(
+                settings = calendarSettings,
+                repository = calendarRepository,
+                linked = calendarLinked,
+                refreshKey = calendarRefreshKey,
+                onRequestLink = {
+                    onTapSound()
+                    openWithCalendarLink(MenuPage.CalendarSettings)
+                },
+                onTapSound = onTapSound,
                 modifier = Modifier
                     .fillMaxWidth()
                     .weight(1f),
@@ -407,12 +436,13 @@ fun MenuScreen(
             )
             MenuPage.Calendar -> CalendarContent(
                 now = now,
+                settings = calendarSettings,
                 repository = calendarRepository,
                 linked = calendarLinked,
                 refreshKey = calendarRefreshKey,
                 onRequestLink = {
                     onTapSound()
-                    linkGoogleCalendar()
+                    openWithCalendarLink(MenuPage.Calendar)
                 },
                 onRefresh = {
                     onTapSound()
@@ -801,6 +831,7 @@ private fun SettingsContent(
     onOpenNotificationSettings: () -> Unit,
     onOpenJihouSettings: () -> Unit,
     onOpenAudioPrioritySettings: () -> Unit,
+    onOpenCalendarSettings: () -> Unit,
     onOpenTestExecution: () -> Unit,
     onOpenNetworkLog: () -> Unit,
     onOpenSoundTest: () -> Unit,
@@ -835,6 +866,10 @@ private fun SettingsContent(
             title = "音声優先設定",
             subtitle = prioritySubtitle,
             onClick = onOpenAudioPrioritySettings,
+        )
+        SettingsItem(
+            title = "カレンダー設定",
+            onClick = onOpenCalendarSettings,
         )
         SettingsItem(
             title = "テスト実行",
@@ -1135,6 +1170,7 @@ private fun JihouTestContent(
 @Composable
 private fun CalendarContent(
     now: LocalDateTime,
+    settings: CalendarSettings,
     repository: CalendarRepository,
     linked: Boolean,
     refreshKey: Int,
@@ -1167,22 +1203,25 @@ private fun CalendarContent(
                 loadFailed = true
                 loadErrorMessage = "Google連携の有効期限が切れています。再連携してください"
                 calendars = withContext(Dispatchers.IO) { repository.loadCalendars() }
+                val enabledIds = settings.enabledIdsAmong(calendars)
                 sections = withContext(Dispatchers.IO) {
-                    repository.loadMenuSections(calendars.map { it.id }.toSet(), now)
+                    repository.loadMenuSections(enabledIds, now)
                 }
                 return@LaunchedEffect
             }
             val loaded = runCalendarFetch {
-                repository.refresh(token)
+                repository.refresh(token, settings.disabledCalendarIds)
                 val all = repository.loadCalendars()
-                all to repository.loadMenuSections(all.map { it.id }.toSet(), now)
+                val enabledIds = settings.enabledIdsAmong(all)
+                all to repository.loadMenuSections(enabledIds, now)
             }
             if (loaded == null) {
                 loadFailed = true
                 loadErrorMessage = "予定の取得がタイムアウトしました"
                 calendars = withContext(Dispatchers.IO) { repository.loadCalendars() }
+                val enabledIds = settings.enabledIdsAmong(calendars)
                 sections = withContext(Dispatchers.IO) {
-                    repository.loadMenuSections(calendars.map { it.id }.toSet(), now)
+                    repository.loadMenuSections(enabledIds, now)
                 }
             } else {
                 calendars = loaded.first
@@ -1198,18 +1237,29 @@ private fun CalendarContent(
             loadFailed = true
             loadErrorMessage = calendarAccessHint(error.message)
             calendars = withContext(Dispatchers.IO) { repository.loadCalendars() }
+            val enabledIds = settings.enabledIdsAmong(calendars)
             sections = withContext(Dispatchers.IO) {
-                repository.loadMenuSections(calendars.map { it.id }.toSet(), now)
+                repository.loadMenuSections(enabledIds, now)
             }
         } catch (_: Exception) {
             loadFailed = true
             loadErrorMessage = "予定の取得に失敗しました"
             calendars = withContext(Dispatchers.IO) { repository.loadCalendars() }
+            val enabledIds = settings.enabledIdsAmong(calendars)
             sections = withContext(Dispatchers.IO) {
-                repository.loadMenuSections(calendars.map { it.id }.toSet(), now)
+                repository.loadMenuSections(enabledIds, now)
             }
         } finally {
             loading = false
+        }
+    }
+    LaunchedEffect(calendars, settings.disabledCalendarIds, now) {
+        if (!linked || loading || calendars.isEmpty()) {
+            return@LaunchedEffect
+        }
+        val enabledIds = settings.enabledIdsAmong(calendars)
+        sections = withContext(Dispatchers.IO) {
+            repository.loadMenuSections(enabledIds, now)
         }
     }
     val timeFormatter = remember { DateTimeFormatter.ofPattern("H:mm") }
@@ -1297,6 +1347,123 @@ private fun CalendarContent(
             showDate = true,
             modifier = Modifier.padding(top = 8.dp),
         )
+    }
+}
+
+@Composable
+private fun CalendarSettingsContent(
+    settings: CalendarSettings,
+    repository: CalendarRepository,
+    linked: Boolean,
+    refreshKey: Int,
+    onRequestLink: () -> Unit,
+    onTapSound: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val context = LocalContext.current
+    var calendars by remember { mutableStateOf<List<DeviceCalendar>>(emptyList()) }
+    var loading by remember { mutableStateOf(false) }
+    LaunchedEffect(linked, refreshKey) {
+        if (!linked) {
+            calendars = emptyList()
+            loading = false
+            return@LaunchedEffect
+        }
+        loading = true
+        try {
+            val auth = GoogleCalendarAuth.accessToken(context)
+            val token = (auth as? GoogleCalendarAuth.AuthResult.Ready)?.accessToken
+            if (token == null) {
+                calendars = withContext(Dispatchers.IO) { repository.loadCalendars() }
+                return@LaunchedEffect
+            }
+            calendars = runCalendarFetch {
+                repository.refresh(token, settings.disabledCalendarIds)
+                repository.loadCalendars()
+            } ?: withContext(Dispatchers.IO) { repository.loadCalendars() }
+        } catch (error: UnauthorizedCalendarException) {
+            GoogleCalendarAuth.clearAccessToken(context)
+            calendars = emptyList()
+        } catch (_: Exception) {
+            calendars = withContext(Dispatchers.IO) { repository.loadCalendars() }
+        } finally {
+            loading = false
+        }
+    }
+    MenuSubpageColumn(title = "カレンダー設定", modifier = modifier) {
+        Text(
+            text = "一覧に使うカレンダーを選んでください",
+            color = Color.White.copy(alpha = 0.65f),
+            fontSize = 18.sp,
+        )
+        if (!linked) {
+            SettingsItem(
+                title = "Googleカレンダーを連携",
+                subtitle = "読み取り専用で予定を取得します",
+                onClick = onRequestLink,
+            )
+            return@MenuSubpageColumn
+        }
+        if (loading) {
+            Text(
+                text = "読み込み中…",
+                color = Color.White.copy(alpha = 0.65f),
+                fontSize = 18.sp,
+            )
+            return@MenuSubpageColumn
+        }
+        if (calendars.isEmpty()) {
+            Text(
+                text = "カレンダーが見つかりません",
+                color = Color.White.copy(alpha = 0.65f),
+                fontSize = 18.sp,
+            )
+            return@MenuSubpageColumn
+        }
+        calendars.forEach { calendar ->
+            val enabled = settings.isEnabled(calendar.id)
+            Panel(modifier = Modifier.fillMaxWidth()) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Column(
+                        modifier = Modifier.weight(1f),
+                        verticalArrangement = Arrangement.spacedBy(4.dp),
+                    ) {
+                        Text(
+                            text = calendar.displayName,
+                            color = Color.White,
+                            fontSize = 24.sp,
+                            fontWeight = FontWeight.Medium,
+                        )
+                        calendar.accountName?.let { account ->
+                            Text(
+                                text = account,
+                                color = Color.White.copy(alpha = 0.65f),
+                                fontSize = 16.sp,
+                            )
+                        }
+                    }
+                    Switch(
+                        checked = enabled,
+                        onCheckedChange = { checked ->
+                            onTapSound()
+                            settings.setEnabled(calendar.id, checked)
+                        },
+                        colors = SwitchDefaults.colors(
+                            checkedThumbColor = Color.White,
+                            checkedTrackColor = Color(0xFF3DDC84),
+                            checkedBorderColor = Color(0xFF3DDC84),
+                            uncheckedThumbColor = Color.White.copy(alpha = 0.7f),
+                            uncheckedTrackColor = Color.White.copy(alpha = 0.16f),
+                            uncheckedBorderColor = Color.White.copy(alpha = 0.28f),
+                        ),
+                    )
+                }
+            }
+        }
     }
 }
 
