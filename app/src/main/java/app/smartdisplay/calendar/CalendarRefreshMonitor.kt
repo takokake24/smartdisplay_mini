@@ -15,11 +15,14 @@ import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import java.time.Duration
+import java.time.LocalDateTime
 import java.time.ZoneId
+import java.time.temporal.ChronoUnit
 
 /**
- * 連携済みなら、起動後すぐと、その後15分ごとに Google Calendar を取り直す。
- * メニュー表示・画面の更新ボタンとは別に動く。
+ * 連携済みなら、起動直後と毎時 0/15/30/45 分に Google Calendar を取り直す。
+ * メニュー表示・画面の更新ボタンとも別に動く。
  */
 class CalendarRefreshMonitor(
     context: Context,
@@ -35,14 +38,20 @@ class CalendarRefreshMonitor(
             return
         }
         loopJob = scope.launch {
+            try {
+                refreshOnce()
+            } catch (error: CancellationException) {
+                throw error
+            } catch (_: Exception) {
+            }
             while (isActive) {
+                delay(millisUntilNextQuarterHour(LocalDateTime.now(zoneId)))
                 try {
                     refreshOnce()
                 } catch (error: CancellationException) {
                     throw error
                 } catch (_: Exception) {
                 }
-                delay(RefreshIntervalMs)
             }
         }
     }
@@ -70,10 +79,18 @@ class CalendarRefreshMonitor(
             repository.refresh(token)
         }
     }
+}
 
-    private companion object {
-        const val RefreshIntervalMs = 15L * 60L * 1000L
+/** 次の 0/15/30/45 分までの待ち時間（ミリ秒）。ちょうどその分なら次の枠へ。 */
+internal fun millisUntilNextQuarterHour(now: LocalDateTime): Long {
+    val base = now.truncatedTo(ChronoUnit.MINUTES)
+    val next = when (val minute = base.minute) {
+        in 0 until 15 -> base.withMinute(15)
+        in 15 until 30 -> base.withMinute(30)
+        in 30 until 45 -> base.withMinute(45)
+        else -> base.truncatedTo(ChronoUnit.HOURS).plusHours(1)
     }
+    return Duration.between(now, next).toMillis().coerceAtLeast(1L)
 }
 
 @Composable
