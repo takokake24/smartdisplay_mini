@@ -1193,6 +1193,15 @@ private fun CalendarContent(
             loadErrorMessage = null
             return@LaunchedEffect
         }
+        // まず前回キャッシュを出してから取り直す
+        val cachedCalendars = withContext(Dispatchers.IO) { repository.loadCalendars() }
+        calendars = cachedCalendars
+        if (cachedCalendars.isNotEmpty()) {
+            val enabledIds = settings.enabledIdsAmong(cachedCalendars)
+            sections = withContext(Dispatchers.IO) {
+                repository.loadMenuSections(enabledIds, now)
+            }
+        }
         loading = true
         loadFailed = false
         loadErrorMessage = null
@@ -1202,11 +1211,6 @@ private fun CalendarContent(
             if (token == null) {
                 loadFailed = true
                 loadErrorMessage = "Google連携の有効期限が切れています。再連携してください"
-                calendars = withContext(Dispatchers.IO) { repository.loadCalendars() }
-                val enabledIds = settings.enabledIdsAmong(calendars)
-                sections = withContext(Dispatchers.IO) {
-                    repository.loadMenuSections(enabledIds, now)
-                }
                 return@LaunchedEffect
             }
             val loaded = runCalendarFetch {
@@ -1216,12 +1220,9 @@ private fun CalendarContent(
                 all to repository.loadMenuSections(enabledIds, now)
             }
             if (loaded == null) {
-                loadFailed = true
-                loadErrorMessage = "予定の取得がタイムアウトしました"
-                calendars = withContext(Dispatchers.IO) { repository.loadCalendars() }
-                val enabledIds = settings.enabledIdsAmong(calendars)
-                sections = withContext(Dispatchers.IO) {
-                    repository.loadMenuSections(enabledIds, now)
+                if (calendars.isEmpty()) {
+                    loadFailed = true
+                    loadErrorMessage = "予定の取得がタイムアウトしました"
                 }
             } else {
                 calendars = loaded.first
@@ -1231,23 +1232,18 @@ private fun CalendarContent(
             GoogleCalendarAuth.clearAccessToken(context)
             loadFailed = true
             loadErrorMessage = "カレンダー権限が不足しています。再連携してください"
-            calendars = emptyList()
-            sections = null
+            if (calendars.isEmpty()) {
+                sections = null
+            }
         } catch (error: CalendarApiAccessException) {
-            loadFailed = true
-            loadErrorMessage = calendarAccessHint(error.message)
-            calendars = withContext(Dispatchers.IO) { repository.loadCalendars() }
-            val enabledIds = settings.enabledIdsAmong(calendars)
-            sections = withContext(Dispatchers.IO) {
-                repository.loadMenuSections(enabledIds, now)
+            if (calendars.isEmpty()) {
+                loadFailed = true
+                loadErrorMessage = calendarAccessHint(error.message)
             }
         } catch (_: Exception) {
-            loadFailed = true
-            loadErrorMessage = "予定の取得に失敗しました"
-            calendars = withContext(Dispatchers.IO) { repository.loadCalendars() }
-            val enabledIds = settings.enabledIdsAmong(calendars)
-            sections = withContext(Dispatchers.IO) {
-                repository.loadMenuSections(enabledIds, now)
+            if (calendars.isEmpty()) {
+                loadFailed = true
+                loadErrorMessage = "予定の取得に失敗しました"
             }
         } finally {
             loading = false
@@ -1271,10 +1267,22 @@ private fun CalendarContent(
         modifier = modifier,
         headerAction = if (linked) {
             {
-                RefreshChip(
-                    enabled = !loading,
-                    onClick = onRefresh,
-                )
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    if (loading) {
+                        Text(
+                            text = "取得中…",
+                            color = Color.White.copy(alpha = 0.65f),
+                            fontSize = 18.sp,
+                        )
+                    }
+                    RefreshChip(
+                        enabled = !loading,
+                        onClick = onRefresh,
+                    )
+                }
             }
         } else {
             null
@@ -1293,12 +1301,7 @@ private fun CalendarContent(
             )
             return@MenuSubpageColumn
         }
-        if (loading) {
-            Text(
-                text = "読み込み中…",
-                color = Color.White.copy(alpha = 0.65f),
-                fontSize = 18.sp,
-            )
+        if (loading && calendars.isEmpty() && sections == null) {
             return@MenuSubpageColumn
         }
         if (loadFailed && calendars.isEmpty()) {
@@ -1313,6 +1316,13 @@ private fun CalendarContent(
                 onClick = onRequestLink,
             )
             return@MenuSubpageColumn
+        }
+        if (loadFailed && loadErrorMessage != null) {
+            Text(
+                text = loadErrorMessage.orEmpty(),
+                color = Color.White.copy(alpha = 0.65f),
+                fontSize = 16.sp,
+            )
         }
         if (calendars.isEmpty()) {
             Text(
