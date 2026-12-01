@@ -55,7 +55,6 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.snapshotFlow
@@ -96,6 +95,7 @@ import app.smartdisplay.calendar.DeviceCalendar
 import app.smartdisplay.calendar.GoogleCalendarAuth
 import app.smartdisplay.calendar.displayTitle
 import app.smartdisplay.calendar.rememberGoogleCalendarLinker
+import app.smartdisplay.calendar.runCalendarFetch
 import app.smartdisplay.jihou.HourlyChimeController
 import app.smartdisplay.jihou.JihouSettings
 import app.smartdisplay.jihou.JihouSpecialIntros
@@ -113,7 +113,6 @@ import app.smartdisplay.util.NetworkLogEntry
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.first
-import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.time.LocalDateTime
 import java.time.format.DateTimeFormatter
@@ -174,7 +173,6 @@ fun MenuScreen(
     }
     val latestInteraction by rememberUpdatedState(onInteraction)
     val context = LocalContext.current
-    val scope = rememberCoroutineScope()
     val calendarRepository = remember { CalendarRepository(context.applicationContext) }
     var calendarLinked by remember {
         mutableStateOf(GoogleCalendarAuth.isLinked(context))
@@ -183,13 +181,9 @@ fun MenuScreen(
     val linkGoogleCalendar = rememberGoogleCalendarLinker(
         onLinked = { token ->
             calendarLinked = true
-            scope.launch {
-                runCatching {
-                    withContext(Dispatchers.IO) { calendarRepository.refresh(token) }
-                }
-                calendarRefreshKey += 1
-                page = MenuPage.Calendar
-            }
+            GoogleCalendarAuth.cacheAccessToken(token)
+            calendarRefreshKey += 1
+            page = MenuPage.Calendar
         },
     )
 
@@ -1143,19 +1137,31 @@ private fun CalendarContent(
         loading = true
         loadFailed = false
         try {
-            val auth = GoogleCalendarAuth.authorize(context)
+            val auth = GoogleCalendarAuth.accessToken(context)
             val token = (auth as? GoogleCalendarAuth.AuthResult.Ready)?.accessToken
             if (token == null) {
                 loadFailed = true
+                calendars = withContext(Dispatchers.IO) { repository.loadCalendars() }
+                sections = withContext(Dispatchers.IO) {
+                    repository.loadMenuSections(calendars.map { it.id }.toSet(), now)
+                }
                 return@LaunchedEffect
             }
-            val loaded = withContext(Dispatchers.IO) {
+            val loaded = runCalendarFetch {
                 repository.refresh(token)
                 val all = repository.loadCalendars()
                 all to repository.loadMenuSections(all.map { it.id }.toSet(), now)
             }
-            calendars = loaded.first
-            sections = loaded.second
+            if (loaded == null) {
+                loadFailed = true
+                calendars = withContext(Dispatchers.IO) { repository.loadCalendars() }
+                sections = withContext(Dispatchers.IO) {
+                    repository.loadMenuSections(calendars.map { it.id }.toSet(), now)
+                }
+            } else {
+                calendars = loaded.first
+                sections = loaded.second
+            }
         } catch (_: Exception) {
             loadFailed = true
             calendars = withContext(Dispatchers.IO) { repository.loadCalendars() }

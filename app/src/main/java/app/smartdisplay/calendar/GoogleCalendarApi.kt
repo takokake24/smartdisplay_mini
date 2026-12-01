@@ -19,8 +19,6 @@ import java.time.format.DateTimeFormatter
 internal object GoogleCalendarApi {
     private const val CalendarListUrl =
         "https://www.googleapis.com/calendar/v3/users/me/calendarList"
-    private val EventsUrlTemplate =
-        "https://www.googleapis.com/calendar/v3/calendars/%s/events"
     private val Rfc3339 = DateTimeFormatter.ISO_OFFSET_DATE_TIME
 
     data class FetchedSnapshot(
@@ -36,13 +34,15 @@ internal object GoogleCalendarApi {
     ): FetchedSnapshot {
         val calendars = fetchCalendars(accessToken)
         val events = calendars.flatMap { calendar ->
-            fetchEvents(
-                accessToken = accessToken,
-                calendar = calendar,
-                rangeStart = rangeStart,
-                rangeEnd = rangeEnd,
-                zoneId = zoneId,
-            )
+            runCatching {
+                fetchEvents(
+                    accessToken = accessToken,
+                    calendar = calendar,
+                    rangeStart = rangeStart,
+                    rangeEnd = rangeEnd,
+                    zoneId = zoneId,
+                )
+            }.getOrDefault(emptyList())
         }
         return FetchedSnapshot(calendars = calendars, events = events)
     }
@@ -84,8 +84,11 @@ internal object GoogleCalendarApi {
         val encodedId = URLEncoder.encode(calendar.id, StandardCharsets.UTF_8)
         val timeMin = rangeStart.atZone(zoneId).toOffsetDateTime().format(Rfc3339)
         val timeMax = rangeEnd.atZone(zoneId).toOffsetDateTime().format(Rfc3339)
+        // encodedId に % が含まれるので String.format は使わない
         val url = buildString {
-            append(EventsUrlTemplate.format(encodedId))
+            append("https://www.googleapis.com/calendar/v3/calendars/")
+            append(encodedId)
+            append("/events")
             append("?singleEvents=true")
             append("&orderBy=startTime")
             append("&showDeleted=false")
@@ -170,8 +173,9 @@ internal object GoogleCalendarApi {
         return NetworkLog.trace(url) {
             val connection = (URL(url).openConnection() as HttpURLConnection).apply {
                 requestMethod = "GET"
-                connectTimeout = 15_000
-                readTimeout = 20_000
+                connectTimeout = 10_000
+                readTimeout = 15_000
+                instanceFollowRedirects = true
                 setRequestProperty("Authorization", "Bearer $accessToken")
                 setRequestProperty("Accept", "application/json")
             }
