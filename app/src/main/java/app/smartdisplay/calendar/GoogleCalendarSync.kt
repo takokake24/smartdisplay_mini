@@ -4,6 +4,7 @@ import android.Manifest
 import android.accounts.Account
 import android.content.ContentResolver
 import android.content.Context
+import android.content.Intent
 import android.content.pm.PackageManager
 import android.database.ContentObserver
 import android.os.Bundle
@@ -14,7 +15,11 @@ import android.provider.CalendarContract
 import android.util.Log
 import androidx.core.content.ContextCompat
 import app.smartdisplay.util.InternetConnectivity
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.async
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
 import java.util.concurrent.atomic.AtomicBoolean
@@ -22,25 +27,43 @@ import java.util.concurrent.atomic.AtomicBoolean
 /**
  * Google カレンダーのクラウド同期を起こし、完了（またはタイムアウト）まで待つ。
  *
- * 端末の予定プロバイダは [CalendarContract.AUTHORITY]。
- * 実際のクラウド取得は Google カレンダーアプリの
- * [GoogleCalendarAuthority]（extras の run_sync）側で行われることが多い。
+ * 端末の予定は [CalendarContract.AUTHORITY] を読む。
+ * クラウド取得は Google カレンダーアプリの [GoogleCalendarAuthority] が
+ * MANUAL_REFRESH / run_sync 付きで動くときに行われる。
+ *
+ * 一部端末では他アプリからの requestSync が無視されるため、
+ * 同期が始まらなければ Google カレンダーを一瞬起動して同期を促す。
  */
 internal object GoogleCalendarSync {
     private const val Tag = "GoogleCalendarSync"
     private const val GoogleAccountType = "com.google"
+    private const val GoogleCalendarPackage = "com.google.android.calendar"
     private const val ProviderAuthority = CalendarContract.AUTHORITY
     private const val GoogleCalendarAuthority = "com.google.android.calendar"
-    private const val RunSyncExtra = "run_sync"
-    private const val DefaultTimeoutMs = 20_000L
+    private const val DefaultTimeoutMs = 25_000L
     private const val PollIntervalMs = 200L
-    private const val MinWaitWhenUnobservedMs = 6_000L
+    private const val BusyObservationMs = 1_500L
+    private const val MinWaitWhenUnobservedMs = 8_000L
     private const val SettleAfterDoneMs = 500L
+    private const val CalendarNudgeMs = 2_500L
+
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private var running: Job? = null
 
     suspend fun syncAndWait(
         context: Context,
         timeoutMs: Long = DefaultTimeoutMs,
     ) {
+        val appContext = context.applicationContext
+        val job = synchronized(this) {
+            running?.takeIf { it.isActive } ?: scope.async {
+                runSync(appContext, timeoutMs)
+            }.also { running = it }
+        }
+        job.join()
+    }
+
+    private suspend fun runSync(context: Context, timeoutMs: Long) {
         try {
             if (!InternetConnectivity.hasInternet()) {
                 Log.i(Tag, "skip sync: offline")
@@ -60,9 +83,13 @@ internal object GoogleCalendarSync {
                 prepareAccount(account, ProviderAuthority)
                 prepareAccount(account, GoogleCalendarAuthority)
                 requestCalendarSync(account, ProviderAuthority, providerExtras())
-                requestCalendarSync(account, GoogleCalendarAuthority, googleCalendarExtras())
+                requestCalendarSync(account, GoogleCalendarAuthority, googleManualRefreshExtras())
             }
-            waitForSync(context.applicationContext, accounts, timeoutMs)
+            if (!waitUntilBusy(accounts, BusyObservationMs)) {
+                Log.w(Tag, "requestSync did not become busy; nudging Google Calendar app")
+                nudgeGoogleCalendarApp(context)
+            }
+            waitForSync(context, accounts, timeoutMs)
             Log.i(Tag, "sync wait finished")
         } catch (error: SecurityException) {
             Log.w(Tag, "calendar sync blocked", error)
@@ -93,10 +120,21 @@ internal object GoogleCalendarSync {
         }
     }
 
-    private fun googleCalendarExtras(): Bundle {
-        return providerExtras().apply {
-            // Google カレンダーアプリの同期アダプタがクラウド取得に使うフラグ
-            putBoolean(RunSyncExtra, true)
+    /**
+     * Google カレンダーアプリ自身が手動更新時に渡している extras に合わせる。
+     * dumpsys content の MANUAL_REFRESH 履歴と同じキー。
+     */
+    private fun googleManualRefreshExtras(): Bundle {
+        return Bundle().apply {
+            putBoolean(ContentResolver.SYNC_EXTRAS_MANUAL, true)
+            putBoolean(ContentResolver.SYNC_EXTRAS_EXPEDITED, true)
+            putBoolean(ContentResolver.SYNC_EXTRAS_IGNORE_SETTINGS, true)
+            putBoolean(ContentResolver.SYNC_EXTRAS_IGNORE_BACKOFF, true)
+            putBoolean("run_sync", true)
+            putInt("MANUAL_REFRESH", 1)
+            putInt("SYSTEM_SYNC", 1)
+            putInt("LOCAL_CHANGES", 1)
+            putInt("APP_STARTUP_REFRESH", 1)
         }
     }
 
@@ -112,6 +150,51 @@ internal object GoogleCalendarSync {
             Log.i(Tag, "requestSync ${account.name} $authority pending=$pending active=$active")
         }.onFailure { error ->
             Log.w(Tag, "requestSync failed for ${account.name} $authority", error)
+        }
+    }
+
+    private suspend fun waitUntilBusy(accounts: List<Account>, timeoutMs: Long): Boolean {
+        val authorities = listOf(GoogleCalendarAuthority, ProviderAuthority)
+        val startedAt = SystemClock.elapsedRealtime()
+        while (SystemClock.elapsedRealtime() - startedAt < timeoutMs) {
+            val busy = accounts.any { account ->
+                authorities.any { authority -> isSyncBusy(account, authority) }
+            }
+            if (busy) {
+                return true
+            }
+            delay(PollIntervalMs)
+        }
+        return false
+    }
+
+    private suspend fun nudgeGoogleCalendarApp(context: Context) {
+        val pm = context.packageManager
+        val calendarLaunch = pm.getLaunchIntentForPackage(GoogleCalendarPackage) ?: run {
+            Log.w(Tag, "Google Calendar app not installed")
+            return
+        }
+        calendarLaunch.addFlags(
+            Intent.FLAG_ACTIVITY_NEW_TASK or
+                Intent.FLAG_ACTIVITY_NO_ANIMATION or
+                Intent.FLAG_ACTIVITY_EXCLUDE_FROM_RECENTS or
+                Intent.FLAG_ACTIVITY_NO_HISTORY,
+        )
+        val returnLaunch = pm.getLaunchIntentForPackage(context.packageName) ?: return
+        returnLaunch.addFlags(
+            Intent.FLAG_ACTIVITY_NEW_TASK or
+                Intent.FLAG_ACTIVITY_NO_ANIMATION or
+                Intent.FLAG_ACTIVITY_REORDER_TO_FRONT or
+                Intent.FLAG_ACTIVITY_SINGLE_TOP,
+        )
+        withContext(Dispatchers.Main) {
+            runCatching { context.startActivity(calendarLaunch) }
+                .onFailure { error -> Log.w(Tag, "failed to start Google Calendar", error) }
+        }
+        delay(CalendarNudgeMs)
+        withContext(Dispatchers.Main) {
+            runCatching { context.startActivity(returnLaunch) }
+                .onFailure { error -> Log.w(Tag, "failed to return to app", error) }
         }
     }
 
