@@ -271,7 +271,7 @@ class HourlyChimeController(
             armMillis
         }
         if (millis < wakeAt) {
-            delay(wakeAt - millis)
+            delayUntilWallClock(wakeAt)
             millis = System.currentTimeMillis()
         }
         if (!enabled) {
@@ -279,17 +279,13 @@ class HourlyChimeController(
         }
 
         if (millis >= targetMillis) {
-            if (lastAnnouncedKey != announceKey) {
-                lastAnnouncedKey = announceKey
-                if (mayPlayScheduled()) {
-                    announcementGate.setChimeSequenceActive(true)
-                    try {
-                        speakTimeWithPriority(target)
-                    } finally {
-                        announcementGate.setChimeSequenceActive(false)
-                    }
-                }
-            }
+            // スリープ明けなどで正時を大きく過ぎたら読み上げだけ遅延再生しない
+            consumeMissedSlot(
+                announceKey = announceKey,
+                target = target,
+                targetMillis = targetMillis,
+                nowMillis = millis,
+            )
             delay(1_000L)
             return
         }
@@ -332,16 +328,16 @@ class HourlyChimeController(
                 val chimeArm = chimeStartMillis - PrimeSilenceMs
                 millis = System.currentTimeMillis()
                 if (millis < chimeArm) {
-                    delay(chimeArm - millis)
+                    delayUntilWallClock(chimeArm)
                     millis = System.currentTimeMillis()
                 }
                 if (millis >= targetMillis) {
-                    if (lastAnnouncedKey != announceKey) {
-                        lastAnnouncedKey = announceKey
-                        if (mayPlayScheduled()) {
-                            speakTimeWithPriority(target)
-                        }
-                    }
+                    consumeMissedSlot(
+                        announceKey = announceKey,
+                        target = target,
+                        targetMillis = targetMillis,
+                        nowMillis = millis,
+                    )
                     return
                 }
                 val remainingMs = (targetMillis - millis).coerceAtLeast(1L)
@@ -366,7 +362,8 @@ class HourlyChimeController(
 
             millis = System.currentTimeMillis()
             if (millis < targetMillis) {
-                delay(targetMillis - millis)
+                delayUntilWallClock(targetMillis)
+                millis = System.currentTimeMillis()
             }
             if (!enabled) {
                 playbackMutex.withLock { releasePlayerLocked() }
@@ -375,6 +372,12 @@ class HourlyChimeController(
             if (!mayPlayScheduled()) {
                 playbackMutex.withLock { releasePlayerLocked() }
                 lastAnnouncedKey = announceKey
+                return
+            }
+            // メロディ後でも正時から大きく遅れたら読み上げない
+            if (millis - targetMillis > MaxLateAnnouncementMs) {
+                lastAnnouncedKey = announceKey
+                playbackMutex.withLock { releasePlayerLocked() }
                 return
             }
             if (lastAnnouncedKey != announceKey) {
@@ -412,9 +415,8 @@ class HourlyChimeController(
         var started = false
         return try {
             val warmUpAt = sequenceStartMillis - PrimeSilenceMs
-            val millis = System.currentTimeMillis()
-            if (millis < warmUpAt) {
-                delay(warmUpAt - millis)
+            if (System.currentTimeMillis() < warmUpAt) {
+                delayUntilWallClock(warmUpAt)
             }
             if (!enabled || suspendedByExternalInterrupt) {
                 return false
@@ -633,6 +635,45 @@ class HourlyChimeController(
                 yieldWhile = priorityAudioActive,
                 volume = SpeechVolume,
             )
+        }
+    }
+
+    /**
+     * 正時を過ぎたスロットの扱い。猶予内なら読み上げだけ、超えなら消化のみ。
+     * バックグラウンドで delay が壁時計より遅れたときの「変な時刻の音声だけ」を防ぐ。
+     */
+    private suspend fun consumeMissedSlot(
+        announceKey: String,
+        target: LocalDateTime,
+        targetMillis: Long,
+        nowMillis: Long,
+    ) {
+        if (lastAnnouncedKey == announceKey) {
+            return
+        }
+        lastAnnouncedKey = announceKey
+        if (nowMillis - targetMillis > MaxLateAnnouncementMs || !mayPlayScheduled()) {
+            return
+        }
+        announcementGate.setChimeSequenceActive(true)
+        try {
+            speakTimeWithPriority(target)
+        } finally {
+            announcementGate.setChimeSequenceActive(false)
+        }
+    }
+
+    /**
+     * 壁時計までの待ち。長い delay 一発だと端末スリープ中に uptime が止まり、
+     * 復帰後に正時を過ぎてから発火するため、短く区切って都度壁時計を見直す。
+     */
+    private suspend fun delayUntilWallClock(wallMillis: Long) {
+        while (true) {
+            val remaining = wallMillis - System.currentTimeMillis()
+            if (remaining <= 0L) {
+                return
+            }
+            delay(remaining.coerceAtMost(DelayChunkMs))
         }
     }
 
@@ -885,6 +926,10 @@ class HourlyChimeController(
         const val PrepareLeadMs = 2_000L
         /** イントロを鳴らす最低残り時間（これ未満なら省略） */
         const val MinAudibleIntroMs = 800L
+        /** 正時からこのミリ秒を超えて遅れた読み上げは捨てる */
+        const val MaxLateAnnouncementMs = 3_000L
+        /** スケジュール待ちを壁時計に同期し直す間隔 */
+        const val DelayChunkMs = 1_000L
         /** 通常時の時報メロディ音量（他の効果音より少し控えめ） */
         const val NormalVolume = 0.90f
         /** 通知読み上げ中の時報メロディ音量 */
