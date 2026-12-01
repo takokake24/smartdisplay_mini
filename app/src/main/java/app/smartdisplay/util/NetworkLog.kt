@@ -10,6 +10,7 @@ import java.util.concurrent.atomic.AtomicLong
 
 enum class NetworkLogCategory(val label: String) {
     SwitchBot("機器"),
+    Calendar("カレンダー"),
     Other("その他"),
 }
 
@@ -141,8 +142,10 @@ fun networkDestination(url: String): String {
 
 fun networkCategory(url: String): NetworkLogCategory {
     val host = runCatching { URI(url).host.orEmpty().lowercase() }.getOrDefault("")
+    val lower = url.lowercase()
     return when {
         host.contains("switch-bot.com") -> NetworkLogCategory.SwitchBot
+        host.contains("googleapis.com") && lower.contains("calendar") -> NetworkLogCategory.Calendar
         else -> NetworkLogCategory.Other
     }
 }

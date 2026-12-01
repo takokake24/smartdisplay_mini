@@ -24,8 +24,9 @@ private enum class StartupPermissionStep {
 
 /**
  * 初回起動で、使用許可が要るものを続けて出す。
- * カレンダー、常駐通知、通知へのアクセス、Bluetoothの機器名、Wi-Fiのアクセスポイント名、
+ * 常駐通知、通知へのアクセス、Bluetoothの機器名、Wi-Fiのアクセスポイント名、
  * 日の出・日の入り用の現在地。
+ * Googleカレンダー連携はメニューから行う。
  */
 @Composable
 fun StartupPermissionRequests(systemMedia: SystemMediaHub) {
@@ -144,9 +145,6 @@ private fun readStep(raw: String?): StartupPermissionStep {
 
 private fun missingRuntimePermissions(context: Context): Array<String> {
     val names = mutableListOf<String>()
-    if (!isGranted(context, Manifest.permission.READ_CALENDAR)) {
-        names += Manifest.permission.READ_CALENDAR
-    }
     missingPostNotificationsPermission(context)?.let { names += it }
     names += missingLinkPermissions(context)
     return names.toTypedArray()

@@ -3,7 +3,7 @@ package app.smartdisplay.calendar
 import java.time.LocalDateTime
 
 data class DeviceCalendar(
-    val id: Long,
+    val id: String,
     val displayName: String,
     val accountName: String?,
     val color: Int?,
@@ -11,8 +11,8 @@ data class DeviceCalendar(
 )
 
 data class CalendarEvent(
-    val id: Long,
-    val calendarId: Long,
+    val id: String,
+    val calendarId: String,
     val title: String,
     val allDay: Boolean,
     val start: LocalDateTime,

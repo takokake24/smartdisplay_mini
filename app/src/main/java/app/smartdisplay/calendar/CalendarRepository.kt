@@ -1,142 +1,76 @@
 package app.smartdisplay.calendar
 
-import android.Manifest
 import android.content.Context
-import android.content.pm.PackageManager
-import android.provider.CalendarContract
-import androidx.core.content.ContextCompat
+import org.json.JSONArray
+import org.json.JSONObject
 import java.time.Instant
 import java.time.LocalDate
 import java.time.LocalDateTime
 import java.time.LocalTime
 import java.time.ZoneId
+import java.time.format.DateTimeFormatter
 
+/**
+ * Google Calendar API の予定をキャッシュして読む。
+ * メニュー表示のときに [refresh] で取り直す。
+ */
 class CalendarRepository(
     context: Context,
     private val zoneId: ZoneId = ZoneId.systemDefault(),
 ) {
     private val appContext = context.applicationContext
+    private val cacheFile = appContext.filesDir.resolve(CacheFileName)
+    private val lock = Any()
+    private var cachedCalendars: List<DeviceCalendar> = emptyList()
+    private var cachedEvents: List<CalendarEvent> = emptyList()
 
-    fun hasPermission(): Boolean {
-        return ContextCompat.checkSelfPermission(
-            appContext,
-            Manifest.permission.READ_CALENDAR,
-        ) == PackageManager.PERMISSION_GRANTED
+    init {
+        loadCache()
     }
 
-    fun loadCalendars(): List<DeviceCalendar> {
-        if (!hasPermission()) {
-            return emptyList()
-        }
-        val resolver = appContext.contentResolver
-        val projection = arrayOf(
-            CalendarContract.Calendars._ID,
-            CalendarContract.Calendars.CALENDAR_DISPLAY_NAME,
-            CalendarContract.Calendars.ACCOUNT_NAME,
-            CalendarContract.Calendars.CALENDAR_COLOR,
-            CalendarContract.Calendars.VISIBLE,
+    fun isLinked(): Boolean = GoogleCalendarAuth.isLinked(appContext)
+
+    /** メニュー向け。API から取ってキャッシュする。 */
+    fun refresh(accessToken: String) {
+        val now = LocalDateTime.now(zoneId)
+        val rangeStart = now.toLocalDate().atStartOfDay()
+        val rangeEnd = now.toLocalDate().plusDays(8).atStartOfDay()
+        val snapshot = GoogleCalendarApi.fetchSnapshot(
+            accessToken = accessToken,
+            rangeStart = rangeStart,
+            rangeEnd = rangeEnd,
+            zoneId = zoneId,
         )
-        val result = mutableListOf<DeviceCalendar>()
-        resolver.query(
-            CalendarContract.Calendars.CONTENT_URI,
-            projection,
-            null,
-            null,
-            "${CalendarContract.Calendars.CALENDAR_DISPLAY_NAME} ASC",
-        )?.use { cursor ->
-            val idIdx = cursor.getColumnIndexOrThrow(CalendarContract.Calendars._ID)
-            val nameIdx = cursor.getColumnIndexOrThrow(CalendarContract.Calendars.CALENDAR_DISPLAY_NAME)
-            val accountIdx = cursor.getColumnIndexOrThrow(CalendarContract.Calendars.ACCOUNT_NAME)
-            val colorIdx = cursor.getColumnIndexOrThrow(CalendarContract.Calendars.CALENDAR_COLOR)
-            val visibleIdx = cursor.getColumnIndexOrThrow(CalendarContract.Calendars.VISIBLE)
-            while (cursor.moveToNext()) {
-                if (cursor.getInt(visibleIdx) == 0) {
-                    continue
-                }
-                result += DeviceCalendar(
-                    id = cursor.getLong(idIdx),
-                    displayName = cursor.getString(nameIdx).orEmpty().ifBlank { "カレンダー" },
-                    accountName = cursor.getString(accountIdx),
-                    color = if (cursor.isNull(colorIdx)) null else cursor.getInt(colorIdx),
-                    enabled = true,
-                )
-            }
+        synchronized(lock) {
+            cachedCalendars = snapshot.calendars
+            cachedEvents = snapshot.events
+            saveCacheLocked()
         }
-        return result
+    }
+
+    fun loadCalendars(): List<DeviceCalendar> = synchronized(lock) {
+        cachedCalendars
     }
 
     fun loadEvents(
-        calendarIds: Set<Long>,
+        calendarIds: Set<String>,
         rangeStart: LocalDateTime,
         rangeEnd: LocalDateTime,
     ): List<CalendarEvent> {
-        return queryEvents(
-            calendarIds = calendarIds,
-            rangeStart = rangeStart,
-            rangeEnd = rangeEnd,
-        )
-    }
-
-    private fun queryEvents(
-        calendarIds: Set<Long>,
-        rangeStart: LocalDateTime,
-        rangeEnd: LocalDateTime,
-    ): List<CalendarEvent> {
-        if (!hasPermission() || calendarIds.isEmpty()) {
+        if (calendarIds.isEmpty()) {
             return emptyList()
         }
-        val resolver = appContext.contentResolver
-        val startMillis = rangeStart.atZone(zoneId).toInstant().toEpochMilli()
-        val endMillis = rangeEnd.atZone(zoneId).toInstant().toEpochMilli()
-        val projection = arrayOf(
-            CalendarContract.Instances.EVENT_ID,
-            CalendarContract.Instances.CALENDAR_ID,
-            CalendarContract.Instances.TITLE,
-            CalendarContract.Instances.ALL_DAY,
-            CalendarContract.Instances.BEGIN,
-            CalendarContract.Instances.END,
-            CalendarContract.Instances.CALENDAR_DISPLAY_NAME,
-        )
-        val uri = CalendarContract.Instances.CONTENT_URI.buildUpon()
-            .appendPath(startMillis.toString())
-            .appendPath(endMillis.toString())
-            .build()
-        val selection = "${CalendarContract.Instances.CALENDAR_ID} IN (${calendarIds.joinToString(",")})"
-        val events = mutableListOf<CalendarEvent>()
-        resolver.query(
-            uri,
-            projection,
-            selection,
-            null,
-            "${CalendarContract.Instances.BEGIN} ASC",
-        )?.use { cursor ->
-            val idIdx = cursor.getColumnIndexOrThrow(CalendarContract.Instances.EVENT_ID)
-            val calIdx = cursor.getColumnIndexOrThrow(CalendarContract.Instances.CALENDAR_ID)
-            val titleIdx = cursor.getColumnIndexOrThrow(CalendarContract.Instances.TITLE)
-            val allDayIdx = cursor.getColumnIndexOrThrow(CalendarContract.Instances.ALL_DAY)
-            val beginIdx = cursor.getColumnIndexOrThrow(CalendarContract.Instances.BEGIN)
-            val endIdx = cursor.getColumnIndexOrThrow(CalendarContract.Instances.END)
-            val calNameIdx = cursor.getColumnIndexOrThrow(CalendarContract.Instances.CALENDAR_DISPLAY_NAME)
-            while (cursor.moveToNext()) {
-                val allDay = cursor.getInt(allDayIdx) == 1
-                val begin = cursor.getLong(beginIdx)
-                val end = cursor.getLong(endIdx)
-                events += CalendarEvent(
-                    id = cursor.getLong(idIdx),
-                    calendarId = cursor.getLong(calIdx),
-                    title = cursor.getString(titleIdx).orEmpty(),
-                    allDay = allDay,
-                    start = millisToDateTime(begin, allDay, isEnd = false),
-                    end = millisToDateTime(end, allDay, isEnd = true),
-                    calendarName = cursor.getString(calNameIdx),
-                )
-            }
-        }
-        return events.distinctBy { "${it.id}-${it.start}-${it.end}" }
+        val events = synchronized(lock) { cachedEvents }
+        return events.asSequence()
+            .filter { it.calendarId in calendarIds }
+            .filter { overlapsRange(it, rangeStart, rangeEnd) }
+            .sortedWith(eventComparator())
+            .distinctBy { "${it.id}-${it.start}-${it.end}" }
+            .toList()
     }
 
     fun loadMenuSections(
-        calendarIds: Set<Long>,
+        calendarIds: Set<String>,
         now: LocalDateTime = LocalDateTime.now(zoneId),
     ): CalendarDaySections {
         val today = now.toLocalDate()
@@ -165,10 +99,17 @@ class CalendarRepository(
         )
     }
 
+    private fun overlapsRange(
+        event: CalendarEvent,
+        rangeStart: LocalDateTime,
+        rangeEnd: LocalDateTime,
+    ): Boolean {
+        return event.start.isBefore(rangeEnd) && event.end.isAfter(rangeStart)
+    }
+
     private fun overlapsDay(event: CalendarEvent, day: LocalDate): Boolean {
         if (event.allDay) {
             val startDay = event.start.toLocalDate()
-            // Instances の終日 END は翌日 0:00 になりやすい
             val endDayExclusive = event.end.toLocalDate()
             return !day.isBefore(startDay) && day.isBefore(endDayExclusive)
         }
@@ -202,16 +143,97 @@ class CalendarRepository(
             .thenBy { it.displayTitle() }
     }
 
-    private fun millisToDateTime(millis: Long, allDay: Boolean, isEnd: Boolean): LocalDateTime {
-        if (!allDay) {
-            return Instant.ofEpochMilli(millis).atZone(zoneId).toLocalDateTime()
+    private fun loadCache() {
+        synchronized(lock) {
+            val text = runCatching { cacheFile.readText() }.getOrNull() ?: return
+            val root = runCatching { JSONObject(text) }.getOrNull() ?: return
+            cachedCalendars = parseCalendars(root.optJSONArray("calendars"))
+            cachedEvents = parseEvents(root.optJSONArray("events"))
         }
-        // 終日は UTC 日付として扱う
-        val utcDate = Instant.ofEpochMilli(millis).atZone(ZoneId.of("UTC")).toLocalDate()
-        return if (isEnd) {
-            utcDate.atStartOfDay()
-        } else {
-            utcDate.atStartOfDay()
+    }
+
+    private fun saveCacheLocked() {
+        val root = JSONObject()
+            .put("savedAt", Instant.now().toString())
+            .put("calendars", JSONArray().also { array ->
+                cachedCalendars.forEach { calendar ->
+                    array.put(
+                        JSONObject()
+                            .put("id", calendar.id)
+                            .put("displayName", calendar.displayName)
+                            .put("accountName", calendar.accountName)
+                            .put("color", calendar.color),
+                    )
+                }
+            })
+            .put("events", JSONArray().also { array ->
+                cachedEvents.forEach { event ->
+                    array.put(
+                        JSONObject()
+                            .put("id", event.id)
+                            .put("calendarId", event.calendarId)
+                            .put("title", event.title)
+                            .put("allDay", event.allDay)
+                            .put("start", event.start.format(CacheDateTime))
+                            .put("end", event.end.format(CacheDateTime))
+                            .put("calendarName", event.calendarName),
+                    )
+                }
+            })
+        runCatching {
+            cacheFile.writeText(root.toString())
         }
+    }
+
+    private fun parseCalendars(array: JSONArray?): List<DeviceCalendar> {
+        if (array == null) {
+            return emptyList()
+        }
+        val result = mutableListOf<DeviceCalendar>()
+        for (i in 0 until array.length()) {
+            val item = array.optJSONObject(i) ?: continue
+            val id = item.optString("id").takeIf { it.isNotBlank() } ?: continue
+            result += DeviceCalendar(
+                id = id,
+                displayName = item.optString("displayName").ifBlank { "カレンダー" },
+                accountName = item.optString("accountName").takeIf { it.isNotBlank() },
+                color = if (item.has("color") && !item.isNull("color")) item.optInt("color") else null,
+                enabled = true,
+            )
+        }
+        return result
+    }
+
+    private fun parseEvents(array: JSONArray?): List<CalendarEvent> {
+        if (array == null) {
+            return emptyList()
+        }
+        val result = mutableListOf<CalendarEvent>()
+        for (i in 0 until array.length()) {
+            val item = array.optJSONObject(i) ?: continue
+            val id = item.optString("id").takeIf { it.isNotBlank() } ?: continue
+            val calendarId = item.optString("calendarId").takeIf { it.isNotBlank() } ?: continue
+            val start = runCatching {
+                LocalDateTime.parse(item.optString("start"), CacheDateTime)
+            }.getOrNull() ?: continue
+            val end = runCatching {
+                LocalDateTime.parse(item.optString("end"), CacheDateTime)
+            }.getOrNull() ?: start
+            result += CalendarEvent(
+                id = id,
+                calendarId = calendarId,
+                title = item.optString("title").orEmpty(),
+                allDay = item.optBoolean("allDay", false),
+                start = start,
+                end = end,
+                calendarName = item.optString("calendarName").takeIf { it.isNotBlank() },
+            )
+        }
+        return result
+    }
+
+    private companion object {
+        const val CacheFileName = "google_calendar_cache.json"
+        val CacheDateTime: DateTimeFormatter = DateTimeFormatter.ISO_LOCAL_DATE_TIME
     }
 }

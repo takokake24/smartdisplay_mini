@@ -1,6 +1,5 @@
 package app.smartdisplay
 
-import android.Manifest
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
@@ -11,12 +10,8 @@ import android.graphics.Canvas as AndroidCanvas
 import android.graphics.drawable.BitmapDrawable
 import android.graphics.drawable.Drawable
 import android.media.AudioManager
-import android.net.Uri
 import android.os.BatteryManager
-import android.provider.Settings
 import androidx.activity.compose.BackHandler
-import androidx.activity.compose.rememberLauncherForActivityResult
-import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -60,6 +55,7 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.snapshotFlow
@@ -97,7 +93,9 @@ import app.smartdisplay.calendar.CalendarDaySections
 import app.smartdisplay.calendar.CalendarEvent
 import app.smartdisplay.calendar.CalendarRepository
 import app.smartdisplay.calendar.DeviceCalendar
+import app.smartdisplay.calendar.GoogleCalendarAuth
 import app.smartdisplay.calendar.displayTitle
+import app.smartdisplay.calendar.rememberGoogleCalendarLinker
 import app.smartdisplay.jihou.HourlyChimeController
 import app.smartdisplay.jihou.JihouSettings
 import app.smartdisplay.jihou.JihouSpecialIntros
@@ -176,35 +174,30 @@ fun MenuScreen(
     }
     val latestInteraction by rememberUpdatedState(onInteraction)
     val context = LocalContext.current
+    val scope = rememberCoroutineScope()
     val calendarRepository = remember { CalendarRepository(context.applicationContext) }
-    var hasCalendarPermission by remember {
-        mutableStateOf(calendarRepository.hasPermission())
+    var calendarLinked by remember {
+        mutableStateOf(GoogleCalendarAuth.isLinked(context))
     }
-    val permissionLauncher = rememberLauncherForActivityResult(
-        ActivityResultContracts.RequestPermission(),
-    ) { granted ->
-        hasCalendarPermission = granted
-        page = MenuPage.Calendar
-    }
-    val appSettingsLauncher = rememberLauncherForActivityResult(
-        ActivityResultContracts.StartActivityForResult(),
-    ) {
-        hasCalendarPermission = calendarRepository.hasPermission()
-    }
-
-    fun openAppSettings() {
-        val intent = Intent(
-            Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
-            Uri.fromParts("package", context.packageName, null),
-        )
-        appSettingsLauncher.launch(intent)
-    }
+    var calendarRefreshKey by remember { mutableIntStateOf(0) }
+    val linkGoogleCalendar = rememberGoogleCalendarLinker(
+        onLinked = { token ->
+            calendarLinked = true
+            scope.launch {
+                runCatching {
+                    withContext(Dispatchers.IO) { calendarRepository.refresh(token) }
+                }
+                calendarRefreshKey += 1
+                page = MenuPage.Calendar
+            }
+        },
+    )
 
     fun openCalendar() {
-        if (hasCalendarPermission) {
+        if (calendarLinked) {
             page = MenuPage.Calendar
         } else {
-            permissionLauncher.launch(Manifest.permission.READ_CALENDAR)
+            linkGoogleCalendar()
         }
     }
 
@@ -405,10 +398,11 @@ fun MenuScreen(
             MenuPage.Calendar -> CalendarContent(
                 now = now,
                 repository = calendarRepository,
-                hasPermission = hasCalendarPermission,
-                onOpenAppSettings = {
+                linked = calendarLinked,
+                refreshKey = calendarRefreshKey,
+                onRequestLink = {
                     onTapSound()
-                    openAppSettings()
+                    linkGoogleCalendar()
                 },
                 modifier = Modifier
                     .fillMaxWidth()
@@ -1128,39 +1122,86 @@ private fun JihouTestContent(
 private fun CalendarContent(
     now: LocalDateTime,
     repository: CalendarRepository,
-    hasPermission: Boolean,
-    onOpenAppSettings: () -> Unit,
+    linked: Boolean,
+    refreshKey: Int,
+    onRequestLink: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
+    val context = LocalContext.current
     var sections by remember { mutableStateOf<CalendarDaySections?>(null) }
     var calendars by remember { mutableStateOf<List<DeviceCalendar>>(emptyList()) }
-    LaunchedEffect(hasPermission, now.toLocalDate()) {
-        if (!hasPermission) {
+    var loading by remember { mutableStateOf(linked) }
+    var loadFailed by remember { mutableStateOf(false) }
+    LaunchedEffect(linked, refreshKey, now.toLocalDate()) {
+        if (!linked) {
             sections = null
+            calendars = emptyList()
+            loading = false
+            loadFailed = false
             return@LaunchedEffect
         }
-        val loaded = withContext(Dispatchers.IO) {
-            val all = repository.loadCalendars()
-            all to repository.loadMenuSections(all.map { it.id }.toSet(), now)
+        loading = true
+        loadFailed = false
+        try {
+            val auth = GoogleCalendarAuth.authorize(context)
+            val token = (auth as? GoogleCalendarAuth.AuthResult.Ready)?.accessToken
+            if (token == null) {
+                loadFailed = true
+                return@LaunchedEffect
+            }
+            val loaded = withContext(Dispatchers.IO) {
+                repository.refresh(token)
+                val all = repository.loadCalendars()
+                all to repository.loadMenuSections(all.map { it.id }.toSet(), now)
+            }
+            calendars = loaded.first
+            sections = loaded.second
+        } catch (_: Exception) {
+            loadFailed = true
+            calendars = withContext(Dispatchers.IO) { repository.loadCalendars() }
+            sections = withContext(Dispatchers.IO) {
+                repository.loadMenuSections(calendars.map { it.id }.toSet(), now)
+            }
+        } finally {
+            loading = false
         }
-        calendars = loaded.first
-        sections = loaded.second
     }
     val timeFormatter = remember { DateTimeFormatter.ofPattern("H:mm") }
     val weekDateFormatter = remember {
         DateTimeFormatter.ofPattern("M月d日（E）", Locale.JAPANESE)
     }
     MenuSubpageColumn(title = "カレンダー", modifier = modifier) {
-        if (!hasPermission) {
+        if (!linked) {
             Text(
-                text = "カレンダーの権限が許可されていないため、予定を表示できません",
+                text = "Googleカレンダーを連携すると、予定を表示できます",
                 color = Color.White.copy(alpha = 0.65f),
                 fontSize = 18.sp,
             )
             SettingsItem(
-                title = "アプリの設定を開く",
-                subtitle = "端末のこのアプリの設定画面で権限を変更できます",
-                onClick = onOpenAppSettings,
+                title = "Googleカレンダーを連携",
+                subtitle = "読み取り専用で予定を取得します",
+                onClick = onRequestLink,
+            )
+            return@MenuSubpageColumn
+        }
+        if (loading) {
+            Text(
+                text = "読み込み中…",
+                color = Color.White.copy(alpha = 0.65f),
+                fontSize = 18.sp,
+            )
+            return@MenuSubpageColumn
+        }
+        if (loadFailed && calendars.isEmpty()) {
+            Text(
+                text = "予定の取得に失敗しました",
+                color = Color.White.copy(alpha = 0.65f),
+                fontSize = 18.sp,
+            )
+            SettingsItem(
+                title = "再試行",
+                subtitle = "Googleカレンダーから予定を取得します",
+                onClick = onRequestLink,
             )
             return@MenuSubpageColumn
         }
